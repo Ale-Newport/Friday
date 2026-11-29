@@ -1,3 +1,5 @@
+<p align="center"><b>English</b> · <a href="README.es.md">Español</a></p>
+
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Friday's chat window answering real commands: the time in Spanish, 18% of 2,450 = 441, opening and closing Calculator, converting 26.2 miles to 42.16 km, and a one-sentence ChatGPT answer" width="720">
 </p>
