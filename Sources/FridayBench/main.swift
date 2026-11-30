@@ -499,6 +499,8 @@ case "kws-eval": await kwsEval(CommandLine.arguments)
 case "kws-wav": await kwsWAV(CommandLine.arguments)
 case "kws-tune": await kwsTune(CommandLine.arguments)
 case "kws-hear": await kwsHear(CommandLine.arguments)
+case "kws-batch": await kwsBatch(CommandLine.arguments)
+case "nkws-batch": await nkwsBatch(CommandLine.arguments)
 default:
     print("""
     jarvis-bench — wake-word measurements (no audio is recorded)

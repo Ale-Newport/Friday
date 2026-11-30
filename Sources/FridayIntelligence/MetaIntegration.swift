@@ -103,7 +103,28 @@ public final class FridayMetaIntegration: AppIntegration, @unchecked Sendable {
             formatter.timeZone = context.timeZone
             formatter.dateStyle = .full
             formatter.timeStyle = .short
-            let text = formatter.string(from: context.now)
+            // Answer what was asked, as a person would say it: "Son las 17:10." for the time, "Hoy es lunes, 30 de
+            // noviembre." for the date; the full date and time only when the question is not clearly either.
+            let asked = KeywordRouter.fold(call.call.sourceText ?? "")
+            let es = context.language == .es
+            let text: String
+            if asked.contains("hora") || asked.contains("time") {
+                let time = DateFormatter()
+                time.locale = context.language.locale
+                time.timeZone = context.timeZone
+                time.dateFormat = es ? "H:mm" : "h:mm a"
+                let hour = context.calendar.component(.hour, from: context.now)
+                text = es ? (hour == 1 || hour == 13 ? "Es la \(time.string(from: context.now))." : "Son las \(time.string(from: context.now)).")
+                    : "It's \(time.string(from: context.now))."
+            } else if ["dia", "fecha", "day", "date"].contains(where: { asked.contains($0) }) {
+                let day = DateFormatter()
+                day.locale = context.language.locale
+                day.timeZone = context.timeZone
+                day.setLocalizedDateFormatFromTemplate("EEEEdMMMM")
+                text = (es ? "Hoy es " : "Today is ") + day.string(from: context.now) + "."
+            } else {
+                text = formatter.string(from: context.now)
+            }
             let data: JSONValue = [
                 "iso": .string(ISODates.string(from: context.now, timeZone: context.timeZone)),
                 "time_zone": .string(context.timeZone.identifier), "weekday": .string(formatter.weekdaySymbols[context.calendar.component(.weekday, from: context.now) - 1]),

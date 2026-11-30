@@ -1,0 +1,27 @@
+[project]
+name = "wakeword-lab"
+version = "0.1.0"
+description = "Friday's wake-word lab: synthetic and real corpora, engine comparison, training of the Spanish-aware model, benchmark reports."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "soundfile>=0.12",
+    "onnxruntime>=1.20",
+    "onnx>=1.17",
+    "sherpa-onnx==1.13.8",   # the release the app vendors: the last one whose TTS bundles espeak-ng
+    "edge-tts>=7.0",
+    "torch>=2.5",
+    "scikit-learn>=1.5",
+    "tqdm>=4.66",
+    "openwakeword>=0.6",
+    "psutil>=6.0",
+    "pyarrow>=26.0.1",
+    "onnx2torch>=1.5.15",
+    "faster-whisper>=1.2.1",
+    "jiwer>=4.0.0",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]

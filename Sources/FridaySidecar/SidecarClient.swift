@@ -50,6 +50,49 @@ public struct SidecarClient: Sendable {
     }
     public func delete(_ path: String) async throws -> JSONValue { try await request("DELETE", path) }
 
+    /// POSTs a JSON body and returns the response body as it arrives, in pieces of up to `chunk` bytes (the streamed
+    /// voice). An HTTP error status throws before any piece.
+    public func postStream(_ path: String, _ body: JSONValue, timeout: TimeInterval = 10, chunk: Int = 2_048) -> AsyncThrowingStream<Data, any Error> {
+        var request = URLRequest(url: endpoint.baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue("Bearer " + endpoint.token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(body)
+        let session = session
+        let prepared = request
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let (bytes, response) = try await session.bytes(for: prepared)
+                    guard let http = response as? HTTPURLResponse else { throw SidecarError.invalidResponse("no HTTP response") }
+                    guard (200..<300).contains(http.statusCode) else {
+                        var data = Data()
+                        for try await byte in bytes { data.append(byte); if data.count > 4_000 { break } }
+                        let json = try? JSONDecoder().decode(JSONValue.self, from: data)
+                        throw SidecarError.http(status: http.statusCode, code: json?["error"]?["code"]?.stringValue, message: json?["error"]?["message"]?.stringValue ?? "")
+                    }
+                    var buffer = Data()
+                    buffer.reserveCapacity(chunk)
+                    var iterator = bytes.makeAsyncIterator()
+                    while let byte = try await iterator.next() {
+                        buffer.append(byte)
+                        if buffer.count >= chunk {
+                            continuation.yield(buffer)
+                            buffer = Data()
+                            buffer.reserveCapacity(chunk)
+                        }
+                    }
+                    if !buffer.isEmpty { continuation.yield(buffer) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     /// Raw bytes upload (used by the optional speech-to-text endpoint).
     public func postBytes(_ path: String, data: Data, contentType: String = "application/octet-stream", query: [String: String] = [:], timeout: TimeInterval = 120) async throws -> JSONValue {
         var components = URLComponents(url: endpoint.baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!

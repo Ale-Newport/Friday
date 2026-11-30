@@ -153,8 +153,15 @@ struct VoiceSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Toggle(model.t("Say “one moment” when a task takes a while", "Decir «un momento» cuando una tarea tarda"), isOn: model.voiceBinding(\.acknowledgeLongTasks))
                 Toggle(model.t("Double-check the wake word before answering", "Comprobar la palabra de activación antes de responder"), isOn: model.voiceBinding(\.verifyWakeWord))
-                Text(model.t("Runs a quick recognition of what was just heard and ignores activations that do not contain “Jarvis”. Fewer false activations from Spanish speech, a little more delay.", "Reconoce rápidamente lo que acaba de oír e ignora las activaciones que no contienen «Jarvis». Menos activaciones falsas con habla en español, un poco más de retraso."))
+                if model.voice.verifyWakeWord {
+                    Toggle(model.t("Only when the detector is unsure", "Solo cuando el detector duda"), isOn: model.voiceBinding(\.verifyOnlyUncertain))
+                }
+                Text(model.t("Runs a quick recognition of what was just heard and ignores activations that do not contain “Jarvis”. Checking only uncertain detections keeps confident ones instant.", "Reconoce rápidamente lo que acaba de oír e ignora las activaciones que no contienen «Jarvis». Comprobar solo las dudosas mantiene instantáneas las seguras."))
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle(model.t("Answer short commands sooner", "Responder antes a las órdenes cortas"), isOn: model.voiceBinding(\.adaptiveEndpointing))
+                Text(model.t("“Open Chrome”, “what time is it?”, “stop”: Friday stops listening after a short pause instead of waiting for the full end-of-sentence silence.", "«Abre Chrome», «¿qué hora es?», «para»: Friday deja de escuchar tras una pausa corta en lugar de esperar todo el silencio de fin de frase."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(model.t("“Jarvis” interrupts Friday while it works or speaks", "«Jarvis» interrumpe a Friday mientras trabaja o habla"), isOn: model.voiceBinding(\.wakeWordDuringSpeech))
             }
             Section(model.t("Speaking", "Habla")) {
                 Toggle(model.t("Speak answers to voice requests", "Responder en voz alta a las peticiones por voz"), isOn: model.voiceBinding(\.speakResponses))
@@ -177,6 +184,37 @@ struct VoiceSettingsView: View {
                     Button(model.t("Preview English", "Probar inglés")) { model.previewVoice(language: .en) }
                     Button(model.t("Preview Spanish", "Probar español")) { model.previewVoice(language: .es) }
                 }
+            }
+            Section(model.t("Learning from use", "Aprender del uso")) {
+                Toggle(model.t("Keep my activations to improve recognition", "Guardar mis activaciones para mejorar el reconocimiento"), isOn: model.voiceBinding(\.keepActivationSamples))
+                Text(model.t("Keeps about two seconds around each “Jarvis”, on this Mac only (never continuous audio), up to 200 clips. Say “that wasn't for you” after a mistaken activation to mark it.", "Guarda unos dos segundos alrededor de cada «Jarvis», solo en este Mac (nunca audio continuo), hasta 200 clips. Di «no era para ti» tras una activación equivocada para marcarla."))
+                    .font(.caption).foregroundStyle(.secondary)
+                let counts = model.activationSampleCounts
+                Text(model.t("Kept: \(counts.confirmed) confirmed, \(counts.falseActivations) mistaken, \(counts.other) unlabelled", "Guardadas: \(counts.confirmed) confirmadas, \(counts.falseActivations) equivocadas, \(counts.other) sin etiquetar"))
+                    .font(.callout)
+                HStack {
+                    Button(model.t("Learn from them", "Aprender de ellas")) { model.learnFromActivationSamples() }
+                        .disabled(counts.confirmed < 6)
+                    Button(model.t("Delete all", "Borrar todas"), role: .destructive) { model.deleteActivationSamples() }
+                        .disabled(counts.confirmed + counts.falseActivations + counts.other == 0)
+                }
+                if let message = model.activationLearning { Text(message).font(.caption) }
+            }
+            .onAppear { model.refreshActivationSamples() }
+            Section(model.t("Loudness", "Volumen de la voz")) {
+                HStack {
+                    Text(model.t("Friday's loudness", "Volumen de Friday"))
+                    Slider(value: Binding(get: { Double(model.voice.audibility.preference) }, set: { value in model.updateVoice { s in s.audibility.preference = Float(value) } }), in: 0.5...1.5, step: 0.05)
+                }
+                Toggle(model.t("Lower music while Friday listens and speaks", "Bajar la música mientras Friday escucha y habla"), isOn: model.voiceBinding(\.audibility.duckMedia))
+                Text(model.t("Music and Spotify are turned down, not paused, and put back afterwards (only if Friday already has permission to control them).", "Música y Spotify se bajan, no se pausan, y vuelven a su volumen después (solo si Friday ya tiene permiso para controlarlos)."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(model.t("Raise the Mac's volume while Friday speaks if it is too low to hear", "Subir el volumen del Mac mientras Friday habla si está demasiado bajo"), isOn: model.voiceBinding(\.audibility.raiseSystemVolume))
+                if model.voice.audibility.raiseSystemVolume {
+                    Toggle(model.t("Even when the output is muted", "Incluso con el sonido silenciado"), isOn: model.voiceBinding(\.audibility.evenWhenMuted))
+                }
+                Text(model.t("Only while Friday speaks, to a safe level for the device (lower for headphones and AirPods), and put back right after — unless you change the volume yourself meanwhile. If Friday quits mid-sentence, the volume is restored at the next launch.", "Solo mientras Friday habla, hasta un nivel seguro para el dispositivo (más bajo con auriculares y AirPods), y se restablece justo después, salvo que tú cambies el volumen entretanto. Si Friday se cierra a mitad de frase, se restablece al abrirlo."))
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section(model.t("Vocabulary", "Vocabulario")) {
                 TextField(model.t("Names, apps and words to recognise better (comma-separated)", "Nombres, apps y palabras a reconocer mejor (separadas por comas)"), text: Binding(get: { model.voice.customVocabulary.joined(separator: ", ") }, set: { text in model.updateVoice { $0.customVocabulary = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } } }))

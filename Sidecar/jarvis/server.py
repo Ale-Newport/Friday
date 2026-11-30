@@ -23,7 +23,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import Body, FastAPI, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import __version__
 from .app import ApiError, App
@@ -327,6 +327,41 @@ def create_app(core: App, token: str, port_getter=lambda: 0, on_shutdown=lambda:
     @api.post("/api/tts/warm")
     async def tts_warm() -> dict[str, Any]:
         return {"ready": await neural_voice.warm()}
+
+    @api.post("/api/tts/stream")
+    async def tts_stream(body: dict[str, Any] = Body(...)):
+        """The phrase's MP3 as it is synthesised (chunked), so the app can start playing after the first fraction of a
+        second. Errors before the first byte are a 503 with the usual JSON body; the app then uses a local voice."""
+        text = str(body.get("text", "")).strip()
+        voice = str(body.get("voice", "")).strip()
+        if not text or len(text) > 3000:
+            raise ApiError(400, "bad_text", "text must be 1-3000 characters.")
+        if not voice or len(voice) > 80:
+            raise ApiError(400, "bad_voice", "voice is required.")
+        try:
+            rate = max(-50, min(100, int(body.get("rate", 0))))
+            pitch = max(-50, min(50, int(body.get("pitch", 0))))
+        except (TypeError, ValueError) as error:
+            raise ApiError(400, "bad_prosody", "rate and pitch must be integers.") from error
+        chunks = neural_voice.stream(text, voice, rate, pitch)
+        try:
+            first = await chunks.__anext__()
+        except StopAsyncIteration as error:
+            raise ApiError(503, "tts_unavailable", "the voice service returned no audio") from error
+        except NeuralTTSError as error:
+            raise ApiError(503, "tts_unavailable", str(error)) from error
+        except Exception as error:  # noqa: BLE001 - offline, DNS, TLS: the app falls back to a local voice
+            raise ApiError(503, "tts_unavailable", f"{type(error).__name__}: {error}") from error
+
+        async def body_iterator():
+            yield first
+            try:
+                async for chunk in chunks:
+                    yield chunk
+            except Exception as error:  # noqa: BLE001 - the client sees a short body and keeps what it has
+                log.info("neural voice stream ended early: %s", error)
+
+        return StreamingResponse(body_iterator(), media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @api.post("/api/tts/synthesize")
     async def tts_synthesize(body: dict[str, Any] = Body(...)) -> dict[str, Any]:

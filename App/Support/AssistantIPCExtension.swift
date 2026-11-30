@@ -104,6 +104,7 @@ struct AssistantIPCExtension: Sendable {
 
         let clock = ContinuousClock()
         let started = clock.now
+        let injectedAt = Date().timeIntervalSince1970
         // A second of silence first: right after a session ends the detector holds off briefly, and a keyword in that
         // window would be dropped.
         guard injectable.inject(audio.samples, sampleRate: audio.sampleRate, leadingSilence: 1.0) else {
@@ -126,7 +127,10 @@ struct AssistantIPCExtension: Sendable {
             if let user = newItems.last(where: { $0.role == .user && $0.source == "voice" }) { heard = user.text }
             if let answer = newItems.last(where: { $0.role == .assistant && !$0.isStreaming && $0.response != nil }) {
                 reply = answer.response
-                break
+                // Wait for the reply to be spoken too (the report's last stage), within a few seconds.
+                if latest.lastLatency?.speechDoneAt.map({ $0 >= injectedAt }) ?? false { break }
+                if elapsed > totalDeadline { break }
+                continue
             }
             if !activated, elapsed > wakeDeadline { break }
             if activated, !latest.inVoiceSession, heard == nil { break }
@@ -136,6 +140,8 @@ struct AssistantIPCExtension: Sendable {
         var data: JSONObject = [
             "wake_word_detected": .bool(activated), "heard": heard.map(JSONValue.string) ?? .null,
             "phases": .array(phases.map(JSONValue.string)), "audio_seconds": .double((duration * 100).rounded() / 100),
+            // The audio starts `leading_silence` seconds after this instant (wall clock, s since 1970).
+            "injected_at": .double(injectedAt), "leading_silence": .double(1.0),
         ]
         if let latency { data["latency"] = latency }
         guard activated else {

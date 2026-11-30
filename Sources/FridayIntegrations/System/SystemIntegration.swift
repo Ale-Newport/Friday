@@ -312,6 +312,16 @@ public struct SystemIntegration: AppIntegration {
     public func authorization(for tool: ToolDescriptor) async -> AuthorizationState { .authorized }
     public func requestAuthorization(for tool: ToolDescriptor) async -> AuthorizationState { .authorized }
     /// The name to say for an app: its name in the reply's language when the bundle has one, else the listed name.
+    /// A short spoken confirmation, with the Spanish participle agreeing with the app's name ("Notas abiertas").
+    static func confirmation(opened: Bool, app: String, language: Language) -> String {
+        guard language == .es else { return opened ? "\(app) is open." : "\(app) closed." }
+        let word = app.split(separator: " ").last.map(String.init)?.lowercased() ?? app.lowercased()
+        let feminine = word.hasSuffix("a") || word.hasSuffix("as") || word.hasSuffix("ión")
+        let plural = word.hasSuffix("as") || word.hasSuffix("os") || word.hasSuffix("es")
+        let stem = opened ? "abiert" : "cerrad"
+        return "\(app) \(stem)\(feminine ? "a" : "o")\(plural ? "s" : "")."
+    }
+
     static func displayName(_ app: JSONValue, language: Language) -> String {
         app["name_" + language.rawValue]?.stringValue ?? app["name"]?.stringValue ?? app["id"]?.stringValue ?? ""
     }
@@ -401,10 +411,8 @@ public struct SystemIntegration: AppIntegration {
                     "La app no se cerró; comprueba si pregunta por documentos sin guardar.")
             }
             data = app
-            message =
-                (name == "system.open_app"
-                    ? context.language.pick("Opened ", "Abrí ") : context.language.pick("Closed ", "Cerré "))
-                + Self.displayName(app, language: context.language)
+            // Said once the app is really open (or has quit): "Chrome abierto.", "Calculadora cerrada.", "Chrome is open."
+            message = Self.confirmation(opened: name == "system.open_app", app: Self.displayName(app, language: context.language), language: context.language)
         case "system.clipboard_read":
             data = ["text": .string(String((await native.clipboard() ?? "").prefix(100000)))]
             message = context.language.pick("Clipboard text read.", "Texto del portapapeles leído.")

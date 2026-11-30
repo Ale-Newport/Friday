@@ -1,0 +1,13 @@
+# Pinned front-end models of the neural "Jarvis" engine (free, local — no account, key or network at run time).
+#
+# Source : https://github.com/dscripka/openWakeWord  (release v0.5.1)
+# Licence: openWakeWord's code and these feature models are Apache-2.0; the embedding network is Google's
+#          speech_embedding (https://tfhub.dev/google/speech_embedding/1, Apache-2.0). openWakeWord's *pre-trained wake
+#          words* (CC BY-NC-SA 4.0) are not used by the app; Friday's own classifier is Models/WakeWord/jarvis.onnx.
+#
+# Every download is verified against the SHA-256 below before it is installed; a mismatch installs nothing.
+#
+#   FILE <sha256> <url> <destination below Vendor/NeuralWakeWord>
+
+FILE ba2b0e0f8b7b875369a2c89cb13360ff53bac436f2895cced9f479fa65eb176f  https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx  models/melspectrogram.onnx
+FILE 70d164290c1d095d1d4ee149bc5e00543250a7316b59f31d056cff7bd3075c1f  https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/embedding_model.onnx  models/embedding_model.onnx

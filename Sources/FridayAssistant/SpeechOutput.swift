@@ -1,5 +1,6 @@
 import Foundation
 import FridayCore
+import FridayIntelligence
 import FridaySpeech
 import os
 
@@ -13,10 +14,24 @@ public actor SpeechOutput {
     private var voiceCache: [String: [TTSVoice]] = [:]
     private var speaking: Task<Bool, Never>?
     public private(set) var isSpeaking = false
+    /// Keeps Friday audible when the Mac's volume is very low (only with the user's consent; see `AudibilityPolicy`).
+    private let volumeGuard: OutputVolumeGuard?
+    /// Lowers Music/Spotify while Friday speaks.
+    private let ducker: MediaDucker?
+    /// Synthesised phrases that are said again and again ("Un momento.", "¿Sí?", "Hecho."): kept, so they play at once.
+    private var phraseCache: [String: [AudioChunk]] = [:]
+    private var phraseCacheOrder: [String] = []
+    static let phraseCacheLimit = 48
+    static let cacheablePhraseLength = 32
 
-    public init(engines: [any TextToSpeechEngine], player: SpeechPlayer = SpeechPlayer(), settings: @escaping @Sendable () -> VoiceSettings) {
+    public init(
+        engines: [any TextToSpeechEngine], player: SpeechPlayer = SpeechPlayer(), volumeGuard: OutputVolumeGuard? = nil,
+        ducker: MediaDucker? = nil, settings: @escaping @Sendable () -> VoiceSettings
+    ) {
         self.engines = Dictionary(uniqueKeysWithValues: engines.map { ($0.id, $0) })
         self.player = player
+        self.volumeGuard = volumeGuard
+        self.ducker = ducker
         self.settings = settings
     }
 
@@ -90,6 +105,8 @@ public actor SpeechOutput {
     public func prepareForReply() async {
         guard [Self.automaticID, "neural"].contains(settings().ttsEngineID), let neural = engines["neural"] else { return }
         await neural.warmUp()
+        // Fills the phrase cache for the current voice the first time (cheap afterwards: every phrase is a cache hit).
+        await prefetchCommonPhrases(settings().promptLanguage)
     }
 
     /// Speaks `text` in `language`. Returns true when the whole text was played (false when interrupted).
@@ -111,7 +128,12 @@ public actor SpeechOutput {
         let settings = settings()
         let player = player
         let me = self
+        let volumeGuard = volumeGuard
+        let ducker = settings.audibility.duckMedia ? ducker : nil
         isSpeaking = true
+        // Before the first sample: the volume (if the user allowed it) and the music are where they need to be.
+        await volumeGuard?.begin()
+        await ducker?.duck()
         let task = Task { () -> Bool in
             await player.setVolume(settings.speakingVolume)
             let audio = AsyncThrowingStream<AudioChunk, any Error> { continuation in
@@ -129,11 +151,28 @@ public actor SpeechOutput {
                         jobQueue.finish()
                     }
                     var started = false
+                    // One loudness for the whole reply, whatever voice says each phrase; no clicks at the joins.
+                    var leveler = SpeechLoudness(targetDecibels: SpeechOutput.targetLoudness(settings))
                     outer: for await job in jobs {
+                        var phraseStart = true
+                        var last: Float = 0
+                        var rate = 24_000
                         for await chunk in job {
                             if Task.isCancelled { break outer }
-                            if !started { started = true; onStart?() }
-                            continuation.yield(chunk)
+                            if !started {
+                                started = true
+                                onStart?()
+                            }
+                            let leveled = leveler.process(chunk.samples, sampleRate: chunk.sampleRate, isPhraseStart: phraseStart, isPhraseEnd: false)
+                            phraseStart = false
+                            last = leveled.last ?? 0
+                            rate = chunk.sampleRate
+                            continuation.yield(AudioChunk(samples: leveled, sampleRate: chunk.sampleRate))
+                        }
+                        // A phrase that ends away from zero would click against the next: a 6 ms ramp down.
+                        if abs(last) > 0.002 {
+                            let n = max(2, rate * 6 / 1000)
+                            continuation.yield(AudioChunk(samples: (0..<n).map { last * Float(n - 1 - $0) / Float(n - 1) }, sampleRate: rate))
                         }
                     }
                     feeder.cancel()
@@ -141,12 +180,14 @@ public actor SpeechOutput {
                 }
                 continuation.onTermination = { _ in producer.cancel() }
             }
+            let played: Bool
             do {
-                return try await player.play(audio)
+                played = try await player.play(audio)
             } catch {
                 Self.logger.error("speech failed: \(error.localizedDescription, privacy: .public)")
-                return false
+                played = false
             }
+            return played
         }
         speaking = task
         // Cancelling the caller (a barge-in group, a voice session that timed out) stops the playback: the player
@@ -157,7 +198,15 @@ public actor SpeechOutput {
             Task { await self.stop(if: task) }
         }
         if speaking == task { speaking = nil; isSpeaking = false }
+        // Bluetooth outputs play a little after the last buffer is "played back": restore after a short delay.
+        await volumeGuard?.end(after: .milliseconds(450))
+        if let ducker { await ducker.restore() }
         return completed
+    }
+
+    /// The level replies are brought to: the user's preference moves it by up to ±6 dB.
+    static func targetLoudness(_ settings: VoiceSettings) -> Float {
+        -17 + 12 * (min(1.5, max(0.5, settings.audibility.preference)) - 1)
     }
 
     /// One phrase's audio, buffered as it is produced, by the first engine of the chain that produces audio for it
@@ -166,25 +215,56 @@ public actor SpeechOutput {
         let (stream, continuation) = AsyncStream<AudioChunk>.makeStream()
         let chain = engineChain(for: language)
         let me = self
+        let cacheable = text.count <= Self.cacheablePhraseLength
         let task = Task {
             for engine in chain {
                 if Task.isCancelled { break }
                 guard await engine.availability().isAvailable, let voice = await me.voice(for: language, engine: engine) else { continue }
-                var produced = false
+                let key = "\(engine.id)|\(voice.id)|\(rate)|\(text)"
+                if cacheable, let cached = await me.cachedPhrase(key) {
+                    for chunk in cached { continuation.yield(chunk) }
+                    break
+                }
+                var produced: [AudioChunk] = []
                 do {
                     for try await chunk in engine.synthesize(text, voice: voice, rate: rate) {
-                        produced = true
+                        produced.append(chunk)
                         continuation.yield(chunk)
                     }
+                    if cacheable, !produced.isEmpty, !Task.isCancelled { await me.storePhrase(key, produced) }
                 } catch {
                     Self.logger.info("\(engine.id, privacy: .public) could not say a phrase (\(error.localizedDescription, privacy: .public)); trying the next voice")
                 }
-                if produced { break }
+                if !produced.isEmpty { break }
             }
             continuation.finish()
         }
         continuation.onTermination = { _ in task.cancel() }
         return stream
+    }
+
+    func cachedPhrase(_ key: String) -> [AudioChunk]? { phraseCache[key] }
+
+    func storePhrase(_ key: String, _ chunks: [AudioChunk]) {
+        // Near-empty audio (a failed synthesis that still returned something) is never kept.
+        guard chunks.reduce(0, { $0 + $1.samples.count }) > 2_000 else { return }
+        if phraseCache[key] == nil { phraseCacheOrder.append(key) }
+        phraseCache[key] = chunks
+        while phraseCacheOrder.count > Self.phraseCacheLimit { phraseCache[phraseCacheOrder.removeFirst()] = nil }
+    }
+
+    /// The short things Friday says most, synthesised ahead (in the background) so they play without waiting.
+    static let commonPhrases: [Language: [String]] = [
+        .es: ["¿Sí?", "Un momento.", "¿Perdona?", "Hecho.", "Vale."],
+        .en: ["Yes?", "One moment.", "Sorry?", "Done.", "Okay."],
+    ]
+
+    public func prefetchCommonPhrases(_ language: Language) async {
+        let rate = settings().speakingRate
+        for phrase in Self.commonPhrases[language] ?? [] {
+            let text = SpokenText.forVoice(phrase, language: language)
+            for await _ in phraseAudio(text, language: language, rate: rate) {}
+        }
     }
 
     /// One phrase, fully synthesised (files, tests).
@@ -263,9 +343,25 @@ extension SpeechPlayer {
 
 /// Prepares assistant text for speech: strips markdown, links and code, shortens very long answers.
 public enum SpokenText {
-    /// Language-specific readings the voices get wrong on their own: "12°C" → "12 grados", "°F", "km/h".
+    /// Language-specific readings the voices get wrong on their own: "12°C" → "12 grados", "°F", "km/h", "17 × 24 = 408",
+    /// a few product names, and the symbols and emoji a voice should not read at all.
     public static func forVoice(_ text: String, language: Language) -> String {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        result = String(String.UnicodeScalarView(result.unicodeScalars.filter { scalar in
+            // Emoji and pictographs are for the screen.
+            !(scalar.properties.isEmojiPresentation || (scalar.properties.isEmoji && scalar.value > 0x2190 && !"#*0123456789".unicodeScalars.contains(scalar)))
+                && scalar.value != 0xFE0F
+        }))
+        let es = language == .es
+        result = result.replacingOccurrences(of: #"(\d)\s*[×x\*]\s*(\d)"#, with: es ? "$1 por $2" : "$1 times $2", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"(\d)\s*÷\s*(\d)"#, with: es ? "$1 entre $2" : "$1 divided by $2", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"(\d)\s*=\s*(-?\d)"#, with: es ? "$1 es $2" : "$1 is $2", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"\s*(→|⇒|->|=>)\s*"#, with: ", ", options: .regularExpression)
+        result = result.replacingOccurrences(of: " & ", with: es ? " y " : " and ")
+        for (written, spoken) in (es ? Self.spanishNames : Self.englishNames) {
+            result = result.replacingOccurrences(of: "\\b\(written)\\b", with: spoken, options: .regularExpression)
+        }
+        result = result.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
         let degrees = language == .es ? ("grados", "grados Fahrenheit", "kilómetros por hora") : ("degrees", "degrees Fahrenheit", "kilometres per hour")
         result = result.replacingOccurrences(of: #"(\d)\s*°\s*C\b"#, with: "$1 \(degrees.0)", options: .regularExpression)
         result = result.replacingOccurrences(of: #"(\d)\s*°\s*F\b"#, with: "$1 \(degrees.1)", options: .regularExpression)
@@ -274,8 +370,55 @@ public enum SpokenText {
         return result
     }
 
+    /// Names voices mangle when read as words.
+    static let spanishNames: [(String, String)] = [("macOS", "mac O ese"), ("iOS", "i O ese"), ("iPadOS", "iPad O ese"), ("Wi-Fi", "wifi"), ("WiFi", "wifi"), ("URL", "U R L"), ("PDF", "pe de efe"), ("USB", "U ese be"), ("iCloud", "i cloud")]
+    static let englishNames: [(String, String)] = [("macOS", "mac O S"), ("iOS", "i O S"), ("iPadOS", "iPad O S"), ("Wi-Fi", "wifi")]
+
+    /// Openings that add nothing when spoken ("Claro, con mucho gusto.", "Sure!"), as whole phrases.
+    static let fillerPhrases: Set<String> = [
+        "claro", "claro que si", "por supuesto", "desde luego", "con mucho gusto", "con gusto", "vale", "perfecto", "de acuerdo",
+        "entendido", "muy bien", "genial", "estupendo", "sin problema", "por supuesto que si", "claro con mucho gusto",
+        "sure", "of course", "certainly", "absolutely", "no problem", "got it", "great question", "happy to help", "with pleasure",
+        "okay", "ok", "alright", "all right", "sure thing", "will do",
+    ]
+
+    /// Whether a phrase is only an opening pleasantry.
+    static func isFiller(_ phrase: String) -> Bool {
+        let key = KeywordRouter.fold(phrase).replacingOccurrences(of: #"[^a-z ]"#, with: " ", options: .regularExpression)
+            .split(separator: " ").joined(separator: " ")
+        return fillerPhrases.contains(key)
+    }
+
+    /// Removes the pleasantries a reply opens with ("Claro, con mucho gusto. Cuatrocientos ocho." → "Cuatrocientos ocho."),
+    /// and the "I have received your request" preambles. Never empties a reply.
+    public static func dropOpening(_ text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<4 {
+            guard let range = result.range(of: #"^[¡¿]?[^,.!?;:]{1,40}[,.!;:]\s+"#, options: .regularExpression) else { break }
+            let opening = String(result[range])
+            guard isFiller(opening), result[range.upperBound...].contains(where: \.isLetter) else { break }
+            result = String(result[range.upperBound...])
+        }
+        result = result.replacingOccurrences(of: #"^(he recibido tu (solicitud|petición)( y)?|i('ve| have) received your request( and)?)\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        result = result.replacingOccurrences(of: #"^según (los|mis) cálculos( que he (hecho|realizado))?,?\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        guard let first = result.first else { return text }
+        return first.uppercased() + result.dropFirst()
+    }
+
+    /// Whether a reply must be spoken whole: it asks something, warns, or reports a failure.
+    public static func isCritical(_ text: String) -> Bool {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { return true }
+        let folded = KeywordRouter.fold(text)
+        return ["cuidado", "atencion", "aviso", "advertencia", "error", "no se pudo", "no he podido", "fallo", "confirma", "seguro que",
+                "warning", "careful", "failed", "could not", "couldn't", "unable", "confirm", "are you sure", "irreversible", "permanent"]
+            .contains { folded.contains($0) }
+    }
+
     public static func clean(_ text: String, maxCharacters: Int = 900) -> String {
         var result = text
+        // Lists: one item per line becomes one sentence each ("- leche\n- pan" → "leche. pan.").
+        result = result.replacingOccurrences(of: #"(?m)^\s*(?:[-•·*]|\d{1,2}[.)])\s+"#, with: "", options: .regularExpression)
+        result = result.replacingOccurrences(of: #"([^.!?:;,\s])[ \t]*\n"#, with: "$1.\n", options: .regularExpression)
         // Markdown links → their text; bare URLs → "link".
         result = result.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
         result = result.replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)

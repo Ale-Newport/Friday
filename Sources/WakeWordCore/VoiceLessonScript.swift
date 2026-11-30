@@ -154,4 +154,46 @@ public struct VoiceLessonScript: Equatable, Sendable {
         }
         return VoiceLessonScript(steps: steps)
     }
+
+    /// A short first calibration (about two minutes): the name said a few ways, called with "hey/oye", with a request in
+    /// the same breath, and some ordinary talk. The engine reports whether more examples would help; the lesson can then
+    /// simply be run again (the new recordings are added to what it learns from).
+    public static func calibration(spanish: Bool) -> VoiceLessonScript {
+        func t(_ en: String, _ es: String) -> String { spanish ? es : en }
+        var talk = standard.steps.last!
+        talk.kind = .reading(targetSeconds: 35, minimumSeconds: 20)
+        if spanish {
+            talk.title = "Ahora habla normal"
+            talk.instruction = "Lee esto en voz alta a tu ritmo: así Friday aprende lo que NO es su nombre."
+        }
+        return VoiceLessonScript(steps: [
+            Step(
+                id: "jarvis", title: t("Say “Jarvis”", "Di «Jarvis»"),
+                instruction: t("Just the name, the way you say it day to day. Leave about a second between one and the next.",
+                               "Solo el nombre, como lo dices normalmente. Deja más o menos un segundo entre uno y otro."),
+                prompts: ["Jarvis"], kind: .phrases(count: 6, maximumSeconds: 3)
+            ),
+            Step(
+                id: "ways", title: t("A few different ways", "De varias maneras"),
+                instruction: t("As the screen asks: quietly, loudly from further away, quickly, asking — and once as you'd say it in Spanish and once in English.",
+                               "Como te pide la pantalla: bajito, fuerte desde más lejos, rápido, preguntando… y una vez como lo dirías en español y otra en inglés."),
+                prompts: spanish
+                    ? ["Jarvis (bajito)", "¡Jarvis! (fuerte, desde más lejos)", "Jarvis (rápido)", "¿Jarvis? (preguntando)", "Jarvis (a la española)", "Jarvis (en inglés)"]
+                    : ["Jarvis (quietly)", "Jarvis! (loud, from further away)", "Jarvis (quick)", "Jarvis? (asking)", "Jarvis (the Spanish way)", "Jarvis (the English way)"],
+                kind: .phrases(count: 6, maximumSeconds: 3.5)
+            ),
+            Step(
+                id: "hey-jarvis", title: t("Call it", "Llámalo"),
+                instruction: t("As you really would, with the words run together.", "Como lo harías de verdad, con las palabras seguidas."),
+                prompts: ["Hey Jarvis", "Oye Jarvis"], kind: .phrases(count: 4, maximumSeconds: 4)
+            ),
+            Step(
+                id: "commands", title: t("Ask it something", "Pídele algo"),
+                instruction: t("The name and then the request, in one go, without a pause.", "El nombre y luego la petición, de seguido, sin pausa."),
+                prompts: ["Jarvis, abre Chrome", "Hey Jarvis, ¿qué hora es?", "Jarvis, ponme música"],
+                kind: .phrases(count: 3, maximumSeconds: 6)
+            ),
+            talk,
+        ])
+    }
 }

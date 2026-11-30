@@ -135,6 +135,11 @@ public struct VoiceProfileChange: Sendable, Equatable {
 /// An engine's ability to learn a person's voice. A set of closures, like ``EngineDescriptor`` itself, so that the application
 /// never sees the engine behind it.
 public struct VoiceTrainer: Sendable {
+    /// How much recording the engine needs: the full lesson (a pronunciation search wants many examples) or a compact
+    /// calibration (an engine that adapts from a few examples, asking for more only if the result says so).
+    public enum LessonStyle: Sendable, Equatable { case full, compact }
+
+    public var lessonStyle: LessonStyle = .full
     /// Analyses `recordings` (minutes of work: it reports its progress and stops when its task is cancelled) and says what it found.
     /// It changes nothing the engine uses; ``install`` does that.
     public let learn: @Sendable (_ recordings: VoiceRecordings, _ environment: EngineEnvironment, _ progress: @escaping @Sendable (VoiceTrainingProgress) -> Void) async throws -> VoiceTrainingReport
@@ -154,8 +159,10 @@ public struct VoiceTrainer: Sendable {
         install: @escaping @Sendable (VoiceTrainingReport) throws -> VoiceProfileChange,
         revert: @escaping @Sendable (VoiceProfileChange) throws -> Void,
         currentProfile: @escaping @Sendable () -> VoiceProfile?,
-        removeProfile: @escaping @Sendable () throws -> VoiceProfileChange?
+        removeProfile: @escaping @Sendable () throws -> VoiceProfileChange?,
+        lessonStyle: LessonStyle = .full
     ) {
+        self.lessonStyle = lessonStyle
         self.learn = learn
         self.install = install
         self.revert = revert

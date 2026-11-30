@@ -1,5 +1,6 @@
 import Foundation
 import FridayCore
+import FridaySpeech
 
 /// Everything about listening and speaking. Persisted by the app; read per interaction.
 public struct VoiceSettings: Codable, Sendable, Hashable {
@@ -45,6 +46,23 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
     public var stopWatcherEnabled = true
     /// When Apple's recogniser is unsure, ask faster-whisper (in the sidecar) for a second opinion.
     public var secondOpinionEnabled = true
+    /// With `verifyWakeWord`: only detections the engine is unsure of (confidence below `confidentWakeScore`) are
+    /// transcribed; a confident one starts listening at once (saves the recognition, ≈ 0.3–0.6 s, on most activations).
+    public var verifyOnlyUncertain = true
+    public var confidentWakeScore: Double = 0.9
+    /// End an utterance after a shorter silence (`quickEndpointSeconds`) when what was heard is already a complete
+    /// command ("abre Chrome", "¿qué hora es?"); longer requests keep `endpointSilenceSeconds`.
+    public var adaptiveEndpointing = true
+    public var quickEndpointSeconds: Double = 0.45
+    /// Keep the ~2 s around each activation on this Mac (labelled by what followed) so the calibration can learn from
+    /// real use. Off unless the user turns it on; bounded; reviewable and deletable in Settings.
+    public var keepActivationSamples = false
+    /// Play the online voice while it is still being synthesised (≈0.2 s to first audio instead of the whole phrase).
+    public var streamOnlineVoice = true
+    /// Keep listening for "Jarvis" while Friday speaks, so "Jarvis, para" / "Jarvis, espera" / a new command interrupts it.
+    public var wakeWordDuringSpeech = true
+    /// How loud Friday makes itself, and whether it may raise the Mac's volume while speaking (off until the user says so).
+    public var audibility = AudibilityPolicy()
     /// Bumped when a default changes in a way stored settings should follow (see `init(from:)`).
     public var revision = VoiceSettings.currentRevision
     public static let currentRevision = 2
@@ -58,6 +76,7 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         case maxUtteranceSeconds, recognizerID, spokenLanguage, customVocabulary, ttsEngineID, englishVoiceID, spanishVoiceID
         case speakingRate, speakingVolume, speakResponses, speakTypedResponses, acknowledgementStyle, bargeInEnabled, verifyWakeWord
         case wakeWordVariants, acknowledgeLongTasks, stopWatcherEnabled, secondOpinionEnabled, revision
+        case verifyOnlyUncertain, confidentWakeScore, adaptiveEndpointing, quickEndpointSeconds, wakeWordDuringSpeech, audibility, streamOnlineVoice, keepActivationSamples
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,6 +106,14 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         acknowledgeLongTasks = try c.decodeIfPresent(Bool.self, forKey: .acknowledgeLongTasks) ?? d.acknowledgeLongTasks
         stopWatcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .stopWatcherEnabled) ?? d.stopWatcherEnabled
         secondOpinionEnabled = try c.decodeIfPresent(Bool.self, forKey: .secondOpinionEnabled) ?? d.secondOpinionEnabled
+        verifyOnlyUncertain = try c.decodeIfPresent(Bool.self, forKey: .verifyOnlyUncertain) ?? d.verifyOnlyUncertain
+        confidentWakeScore = try c.decodeIfPresent(Double.self, forKey: .confidentWakeScore) ?? d.confidentWakeScore
+        adaptiveEndpointing = try c.decodeIfPresent(Bool.self, forKey: .adaptiveEndpointing) ?? d.adaptiveEndpointing
+        quickEndpointSeconds = try c.decodeIfPresent(Double.self, forKey: .quickEndpointSeconds) ?? d.quickEndpointSeconds
+        wakeWordDuringSpeech = try c.decodeIfPresent(Bool.self, forKey: .wakeWordDuringSpeech) ?? d.wakeWordDuringSpeech
+        audibility = try c.decodeIfPresent(AudibilityPolicy.self, forKey: .audibility) ?? d.audibility
+        streamOnlineVoice = try c.decodeIfPresent(Bool.self, forKey: .streamOnlineVoice) ?? d.streamOnlineVoice
+        keepActivationSamples = try c.decodeIfPresent(Bool.self, forKey: .keepActivationSamples) ?? d.keepActivationSamples
         let stored = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
         if stored < 2 {
             // Revision 2: the old defaults (Kokoro, 0.8 s endpointing) move to the new ones; explicit choices stay.

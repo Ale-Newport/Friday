@@ -40,16 +40,16 @@ import Testing
         let es = executionContext(language: .es)
         let opened = try await registry().run("system.open_app", ["application": "Calculadora"], context: es)
         let closed = try await registry().run("system.close_app", ["application": "Calculadora"], context: es)
-        #expect(opened.output?.message == "Abrí Calculadora")
-        #expect(closed.output?.message == "Cerré Calculadora")
+        #expect(opened.output?.message == "Calculadora abierta.")
+        #expect(closed.output?.message == "Calculadora cerrada.")
     }
 
     @Test func englishRepliesUseTheEnglishNameEvenWhenTheSystemIsInSpanish() async throws {
         let en = executionContext(language: .en)
         let opened = try await registry().run("system.open_app", ["application": "Calculator"], context: en)
         let closed = try await registry().run("system.close_app", ["application": "calculator"], context: en)
-        #expect(opened.output?.message == "Opened Calculator")
-        #expect(closed.output?.message == "Closed Calculator")
+        #expect(opened.output?.message == "Calculator is open.")
+        #expect(closed.output?.message == "Calculator closed.")
     }
 
     @Test func closingAnInstalledAppThatIsNotRunningSaysSo() async throws {
@@ -66,7 +66,13 @@ import Testing
 
     @Test func appsWithoutTranslationsKeepTheirName() async throws {
         let opened = try await registry().run("system.open_app", ["application": "Chrome"], context: executionContext(language: .es))
-        #expect(opened.output?.message == "Abrí Google Chrome")
+        #expect(opened.output?.message == "Google Chrome abierto.")
+    }
+
+    @Test func spanishConfirmationsAgreeWithTheAppsName() {
+        #expect(SystemIntegration.confirmation(opened: true, app: "Notas", language: .es) == "Notas abiertas.")
+        #expect(SystemIntegration.confirmation(opened: false, app: "Safari", language: .es) == "Safari cerrado.")
+        #expect(SystemIntegration.confirmation(opened: true, app: "Google Chrome", language: .es) == "Google Chrome abierto.")
     }
 
     @Test func theRealCalculatorBundleHasBothNames() {

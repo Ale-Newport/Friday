@@ -35,6 +35,7 @@ let package = Package(
         .library(name: "WakeWordKit", targets: ["WakeWordKit"]),
         .library(name: "PorcupineBackend", targets: ["PorcupineBackend"]),
         .library(name: "SherpaOnnxBackend", targets: ["SherpaOnnxBackend"]),
+        .library(name: "NeuralWakeWordBackend", targets: ["NeuralWakeWordBackend"]),
         .library(name: "FridayAudio", targets: ["FridayAudio"]),
         .library(name: "WakeWordCore", targets: ["WakeWordCore"]),
         .library(name: "FridayPlatform", targets: ["FridayPlatform"]),
@@ -62,12 +63,15 @@ let package = Package(
         .target(name: "PorcupineBackend", dependencies: ["WakeWordKit", "CPorcupine"]),
         .target(name: "CSherpaOnnx", publicHeadersPath: "include"),
         .target(name: "SherpaOnnxBackend", dependencies: ["WakeWordKit", "CSherpaOnnx"]),
+        // The neural "Jarvis" engine (Tools/WakeWordLab): openWakeWord's front end + Friday's classifier on ONNX Runtime.
+        .target(name: "COnnxRuntime", exclude: ["vendor/LICENSE.onnxruntime"], publicHeadersPath: "include"),
+        .target(name: "NeuralWakeWordBackend", dependencies: ["WakeWordKit", "COnnxRuntime"]),
         .target(name: "FridayAudio", dependencies: ["WakeWordKit"]),
         .target(name: "WakeWordCore", dependencies: ["WakeWordKit", "FridayAudio"]),
         .target(name: "FridayPlatform", dependencies: ["WakeWordKit", "FridayAudio", "WakeWordCore"]),
         .executableTarget(
             name: "FridayBench",
-            dependencies: ["WakeWordKit", "FridayAudio", "WakeWordCore", "FridayPlatform", "PorcupineBackend", "SherpaOnnxBackend"]
+            dependencies: ["WakeWordKit", "FridayAudio", "WakeWordCore", "FridayPlatform", "PorcupineBackend", "SherpaOnnxBackend", "NeuralWakeWordBackend"]
         ),
 
         // MARK: Action engine (from Apple-Integrations, unchanged apart from module names)
@@ -105,13 +109,14 @@ let package = Package(
             name: "SherpaOnnxBackendTests",
             dependencies: ["SherpaOnnxBackend", "WakeWordKit", "WakeWordCore", "FridayAudio"]
         ),
+        .testTarget(name: "NeuralWakeWordBackendTests", dependencies: ["NeuralWakeWordBackend", "WakeWordKit"], exclude: ["Fixtures"]),
         .testTarget(name: "ArchitectureTests"),
         .testTarget(name: "FridayCoreTests", dependencies: ["FridayCore"]),
         .testTarget(name: "FridayInterpreterTests", dependencies: ["FridayInterpreter", "FridayCore"]),
         .testTarget(name: "FridayIntegrationsTests", dependencies: ["FridayIntegrations", "FridayCore", "FridayInterpreter"]),
         .testTarget(name: "FridayIPCTests", dependencies: ["FridayIPC", "FridayCore", "FridayInterpreter"]),
         .testTarget(name: "FridayIntelligenceTests", dependencies: ["FridayIntelligence", "FridayCore"]),
-        .testTarget(name: "FridaySpeechTests", dependencies: ["FridaySpeech", "FridayCore"]),
+        .testTarget(name: "FridaySpeechTests", dependencies: ["FridaySpeech", "FridayCore"], exclude: ["Fixtures"]),
         .testTarget(name: "SherpaOnnxSpeechTests", dependencies: ["SherpaOnnxSpeech", "FridaySpeech", "FridayCore"]),
         .testTarget(name: "FridayMemoryTests", dependencies: ["FridayMemory", "FridayCore"]),
         .testTarget(name: "FridayComputerTests", dependencies: ["FridayComputer", "FridayCore"]),

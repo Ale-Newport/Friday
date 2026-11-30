@@ -55,6 +55,8 @@ targets:
       - package: FridayKit
         product: SherpaOnnxBackend
       - package: FridayKit
+        product: NeuralWakeWordBackend
+      - package: FridayKit
         product: PorcupineBackend
       - package: FridayKit
         product: FridayCore

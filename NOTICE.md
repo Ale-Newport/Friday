@@ -3,6 +3,14 @@
 Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). It incorporates and builds on:
 
 * **Speech**, **Apple-Integrations**, **Jarvis** — the author's earlier projects, merged here (see docs/INTEGRATION_AUDIT.md).
+* **openWakeWord** front end (Apache-2.0; github.com/dscripka/openWakeWord v0.5.1): `melspectrogram.onnx` and
+  `embedding_model.onnx` (Google's speech_embedding, Apache-2.0), downloaded and verified by
+  `Scripts/fetch-neural-wakeword.sh`. Friday's own wake-word classifier (`Models/WakeWord/jarvis.onnx`) was trained in
+  `Tools/WakeWordLab` on synthetic speech (Microsoft Edge "Read aloud" voices, macOS voices only for testing, Kokoro,
+  Piper voices incl. LibriTTS-R and VCTK speakers) and on Multilingual LibriSpeech / LibriSpeech (CC BY 4.0) as negatives.
+  openWakeWord's own pre-trained wake words (CC BY-NC-SA 4.0) were only benchmarked, not shipped.
+* **ONNX Runtime C API headers** (MIT) — `Sources/COnnxRuntime/vendor/` (from Homebrew's onnxruntime 1.32.0 bottle,
+  unmodified), used to call the ONNX Runtime that ships with sherpa-onnx.
 * **sherpa-onnx** (Apache-2.0) and **ONNX Runtime** (MIT) — `Vendor/SherpaOnnx` (library, downloaded and verified by
   `Scripts/fetch-sherpa.sh`); the keyword-spotting model from the sherpa-onnx `kws-models` release.
   **Licensing note:** Friday vendors the *full* sherpa-onnx build (text-to-speech enabled), which links

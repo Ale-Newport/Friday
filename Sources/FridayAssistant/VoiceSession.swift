@@ -14,6 +14,41 @@ public struct UtteranceCapture: Sendable {
     public var heardSpeech: Bool
     public var speechEndedAt: ContinuousClock.Instant?
     public var transcriptReadyAt: ContinuousClock.Instant
+    /// Seconds of silence the listener waited after the last speech before ending the utterance.
+    public var quietBeforeEndpoint: Double = 0
+    /// Ended early because the words already made a complete short command.
+    public var quickEndpoint = false
+}
+
+/// The silence at the end of what has been heard: 20 ms frames, "quiet" meaning 18 dB below the loudest recent speech
+/// (and below −40 dBFS), so the room's own noise does not count as speech.
+struct TrailingSilence {
+    private var carry: [Float] = []
+    private var loudest: Float = -120
+    private(set) var quietFrames = 0
+    private(set) var speechSeen = false
+    static let frame = MicrophoneRecorder.sampleRate / 50
+
+    var quietSeconds: Double { Double(quietFrames) * 0.02 }
+
+    mutating func accept(_ samples: [Float]) {
+        carry.append(contentsOf: samples)
+        var offset = 0
+        while carry.count - offset >= Self.frame {
+            var sum: Float = 0
+            for index in offset..<(offset + Self.frame) { sum += carry[index] * carry[index] }
+            offset += Self.frame
+            let level = 10 * log10(max(1e-12, sum / Float(Self.frame)))
+            loudest = max(level, loudest - 0.05)   // slowly forgets a shout
+            if level > max(-55, loudest - 18) {
+                quietFrames = 0
+                if level > -50 { speechSeen = true }
+            } else {
+                quietFrames += 1
+            }
+        }
+        carry.removeFirst(offset)
+    }
 }
 
 public enum ListenOutcome: Sendable {
@@ -194,7 +229,8 @@ public actor VoiceListener {
     /// utterance. `onPartial` receives live text for the HUD. `waitForSpeech` is how long to wait for the first words.
     /// Cancelling the calling task, `cancel()`, or a newer `listen` ends it with `.cancelled`.
     public func listen(
-        from startPosition: Int, waitForSpeech: Double? = nil, giveUpAfter: Double? = nil, onPartial: (@Sendable (String) -> Void)? = nil
+        from startPosition: Int, waitForSpeech: Double? = nil, giveUpAfter: Double? = nil,
+        isComplete: (@Sendable (String) -> Bool)? = nil, onPartial: (@Sendable (String) -> Void)? = nil
     ) async -> ListenOutcome {
         generation += 1
         let myGeneration = generation
@@ -227,16 +263,23 @@ public actor VoiceListener {
             var position = startPosition
             var heardSpeech = false
             var speechEndedAt: ContinuousClock.Instant?
-            var lastPartial = ""
+            let partial = OSAllocatedUnfairLock(initialState: "")
             let noSpeechLimit = waitForSpeech ?? settings.noSpeechTimeoutSeconds
             let reader = Task {
                 for await update in session.updates {
-                    if !update.text.isEmpty, update.text != lastPartial {
-                        lastPartial = update.text
-                        onPartial?(update.text)
+                    let changed = partial.withLock { last -> Bool in
+                        guard !update.text.isEmpty, update.text != last else { return false }
+                        last = update.text
+                        return true
                     }
+                    if changed { onPartial?(update.text) }
                 }
             }
+            // Adaptive endpointing: the trailing silence is measured here (20 ms frames against the utterance's own
+            // loudness), so a complete short command can end before the detector's full silence has passed.
+            var trailing = TrailingSilence()
+            var sawSpeech = false
+            var quick = false
             defer { reader.cancel() }
             while !Task.isCancelled {
                 let (samples, next) = recorder.drain(since: position)
@@ -244,7 +287,9 @@ public actor VoiceListener {
                 if !samples.isEmpty {
                     detector.accept(samples)
                     session.feed(AudioChunk(samples: samples, sampleRate: MicrophoneRecorder.sampleRate))
+                    trailing.accept(samples)
                 }
+                if detector.isSpeechActive { sawSpeech = true }
                 // "Heard speech" means the detector closed a segment, not that it flickered: both detectors raise
                 // `isSpeechActive` on the first loud frame and drop anything shorter than their minimum without ever
                 // producing a segment (a cough, a key click, the chime through the speakers).
@@ -252,6 +297,14 @@ public actor VoiceListener {
                 if !segments.isEmpty { heardSpeech = true }
                 let elapsed = started.duration(to: clock.now)
                 if heardSpeech, !segments.isEmpty, !detector.isSpeechActive {
+                    speechEndedAt = clock.now
+                    break
+                }
+                if settings.adaptiveEndpointing, let isComplete, sawSpeech, trailing.speechSeen,
+                   trailing.quietSeconds >= settings.quickEndpointSeconds, settings.quickEndpointSeconds < settings.endpointSilenceSeconds,
+                   isComplete(partial.withLock { $0 }) {
+                    heardSpeech = true
+                    quick = true
                     speechEndedAt = clock.now
                     break
                 }
@@ -301,7 +354,10 @@ public actor VoiceListener {
             guard !text.isEmpty else { return heardSpeech ? .unintelligible : .silence }
             // The words decide the language when they are clear; the lane that won only breaks ties (#3).
             let language = LanguageDetector.resolve(text, heard: heardLanguage)
-            return .utterance(UtteranceCapture(text: text, language: language, confidence: confidence, heardSpeech: heardSpeech, speechEndedAt: speechEndedAt, transcriptReadyAt: clock.now))
+            if quick { VoiceListener.logger.info("quick endpoint after \(String(format: "%.2f", trailing.quietSeconds), privacy: .public) s of silence") }
+            return .utterance(UtteranceCapture(
+                text: text, language: language, confidence: confidence, heardSpeech: heardSpeech, speechEndedAt: speechEndedAt,
+                transcriptReadyAt: clock.now, quietBeforeEndpoint: trailing.quietSeconds, quickEndpoint: quick))
         }
         current = task
         let outcome = await withTaskCancellationHandler {
@@ -387,6 +443,46 @@ public actor VoiceListener {
         }
         return nil
     }
+
+    // MARK: Wake word while Friday works or speaks
+
+    /// Runs `engine` (a second, stricter instance of the wake-word engine, owned by the assistant) over the microphone
+    /// from `startPosition` until it hears the wake word, and returns the recorder position where that detection ended,
+    /// so the next capture starts right there ("Jarvis, para" / "Jarvis, espera" / "Jarvis, mejor abre Safari").
+    /// `shouldIgnore` is asked at each detection (Friday saying the name itself must not interrupt it). nil when
+    /// cancelled. Never runs on the actor: one engine step is ~1–4 ms of work.
+    public nonisolated func waitForWakeWord(engine: any WakeWordEngine, from startPosition: Int, shouldIgnore: @escaping @Sendable () -> Bool = { false }) async -> Int? {
+        let frameLength = engine.audioRequirements.frameLength
+        guard engine.audioRequirements.sampleRate == MicrophoneRecorder.sampleRate, frameLength > 0 else { return nil }
+        try? engine.updateSensitivity(Self.interruptionSensitivity)   // a fresh stream, strict while Friday's voice plays
+        var position = startPosition
+        var carry: [Float] = []
+        var carryStart = startPosition
+        var sequence: UInt64 = 0
+        while !Task.isCancelled {
+            let (samples, next) = recorder.drain(since: position)
+            position = next
+            carry.append(contentsOf: samples)
+            var offset = 0
+            while carry.count - offset >= frameLength {
+                let frame = AudioFrame(samples: Array(carry[offset..<(offset + frameLength)]), sampleRate: MicrophoneRecorder.sampleRate,
+                                       sequence: sequence, captureTime: HostTime(seconds: Double(carryStart + offset) / Double(MicrophoneRecorder.sampleRate)))
+                sequence += 1
+                offset += frameLength
+                if (try? engine.processAudio(frame)) != nil, !shouldIgnore() {
+                    Self.logger.info("wake word heard while busy: interrupting")
+                    return carryStart + offset
+                }
+            }
+            carry.removeFirst(offset)
+            carryStart += offset
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return nil
+    }
+
+    /// The interruption detector's sensitivity: stricter than the idle detector, because Friday's own voice is in the room.
+    public static let interruptionSensitivity: Float = 0.3
 
     // MARK: Barge-in
 

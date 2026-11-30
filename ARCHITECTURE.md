@@ -25,6 +25,7 @@
 | Module | Origin | Contents |
 |---|---|---|
 | `WakeWordKit`, `SherpaOnnxBackend`/`CSherpaOnnx`, `PorcupineBackend`/`CPorcupine` | Speech (+ noise augmentation) | engine-independent detection pipeline, the free keyword-spotting backend (dlopen loader) whose `VoiceTuner` now also checks every recording over babble, music and pink noise (`NoiseAugmentation`), the optional paid backend |
+| `NeuralWakeWordBackend`/`COnnxRuntime` | new | the default wake-word engine: openWakeWord's front end (mel + speech embedding) and Friday's Spanish-aware "Jarvis" classifier (`Models/WakeWord`, trained in `Tools/WakeWordLab`) on the ONNX Runtime that ships with sherpa-onnx (dlopen, C shim); sound gate, patience, per-user `PersonalVerifier` and its calibration trainer (docs/WAKE_WORD_BENCHMARK.md, docs/VOICE_PERSONALIZATION.md) |
 | `FridayAudio` (was JarvisAudio) | Speech + new | AVAudioEngine capture, Core Audio devices, microphone permission; `InjectableCaptureSource` (plays a recording in place of the microphone for `fridayctl --voice` and the end-to-end voice tests) |
 | `WakeWordCore` (was JarvisCore) | Speech + new | `WakeWordRuntime` supervisor, activation state machine, `AssistantActivationHandler`, diagnostics, voice lesson (`VoiceLessonScript.friday`: the name, intonations, the user's own variants, requests, ordinary talk — Settings ▸ General ▸ "Train “Jarvis”…"); `activateManually()` (hotkey, menu and mic button open a session even while the wake word is off) |
 | `FridayPlatform` (was JarvisPlatform) | Speech | Keychain, login item, sleep/wake, network monitor, resource sampling |
@@ -47,16 +48,18 @@ key-like literals; no credentials from the environment outside the benchmark too
 
 ## The request pipeline
 
-1. **Activation** — `WakeWordRuntime` detects "Jarvis" and calls `Assistant.handleActivation`; the detector is gated
-   until the session ends (so Friday's own voice cannot retrigger it). The `MicrophoneRecorder` has been receiving the
+1. **Activation** — `WakeWordRuntime` detects "Jarvis" (neural engine by default, ≈ 40 ms after the word) and calls
+   `Assistant.handleActivation`; the detector is gated until the session ends. While a command works or Friday speaks, a
+   second, stricter instance of the engine runs on the ring buffer (`VoiceListener.waitForWakeWord`), so "Jarvis, para /
+   espera / …" interrupts; a reply that itself says the name is ignored. The `MicrophoneRecorder` has been receiving the
    raw microphone through the pipeline's audio tap all along, so the command spoken in the same breath is read from the
-   ring buffer starting 0.6 s before the wake word's `audioEndTime` (the detector reports the end late; the normaliser
+   ring buffer starting 0.2 s (neural engine) or 0.6 s (sherpa-onnx) before the wake word's `audioEndTime` (the detector reports the end late; the normaliser
    drops any tail of "Jarvis" the recogniser hears). Optionally (`verifyWakeWord`) a quick recognition of that window
-   confirms the keyword before the chime. The hotkey, the menu and the mic button reach the same path through
+   confirms the keyword before the chime — by default only for detections the engine is unsure of. The hotkey, the menu and the mic button reach the same path through
    `WakeWordRuntime.activateManually()`, with or without the detector running.
 2. **Listening** — `VoiceListener` feeds the ring buffer to a VAD (Silero, else energy) and to `SpeechAnalyzer`
    transcribers (one per language; the better hypothesis wins); the utterance ends after `endpointSilenceSeconds` of
-   silence or a maximum length; partial text goes to the HUD. A transcript with confidence below 0.8 (or speech with
+   silence (0.45 s when the words already form a complete short command) or a maximum length; partial text goes to the HUD. A transcript with confidence below 0.8 (or speech with
    no words) gets a second opinion from faster-whisper `small` in the sidecar (`/api/stt/check`, 2.5 s budget).
 3. **Interpretation** — `FridayPlanner`: normalise (wake-word residue, fillers, "no wait" corrections) → saved
    routine → deterministic fast path for obvious low-risk commands → `IntentRouter` (keyword rules, then Laya through
@@ -75,7 +78,13 @@ key-like literals; no credentials from the environment outside the benchmark too
    phrases (`SpeechSegmenter`: the first phrase is cut at the first clause, later ones at sentence ends), and
    `SpeechOutput` synthesises each phrase as soon as it arrives while the previous one plays. Each phrase is voiced by
    the first engine of the chain for its language that can say it: the online neural voice (Microsoft "Read aloud"
-   through the sidecar's warm WebSocket pool, `/api/tts/*`), then Piper es_ES (offline Spanish), Kokoro and Apple.
+   through the sidecar's warm WebSocket pool, streamed from `/api/tts/stream` and decoded as it arrives), then Piper
+   es_ES (offline Spanish), Kokoro and Apple. Short repeated phrases come from a cache. Every chunk goes through
+   `SpeechLoudness` (one level for all voices, limiter, click-free joins); Music/Spotify are lowered while Friday listens
+   and speaks (`MediaDucker`), and with the user's consent `OutputVolumeGuard` raises a too-low Mac volume to a safe,
+   per-device level for the reply and restores it (docs/AUDIO_VOLUME_CONTROL.md). Spoken replies drop filler openings,
+   read symbols naturally and stop after ≈ 320 characters with "Te dejo el resto en pantalla" (never for questions,
+   warnings or failures).
    The wake word pre-opens the voice connections and pre-loads the local model (`ProviderRegistry.prewarm`).
    The user can interrupt (sustained speech louder than the playback stops it); with conversation mode on, Friday
    listens again without the wake word.

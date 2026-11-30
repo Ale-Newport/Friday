@@ -36,7 +36,11 @@ struct ArchitectureBoundaryTests {
             module: "SherpaOnnxSpeech", nativeModule: "CSherpaOnnx",
             vocabulary: [("sherpa", /(?i)sherpa/)]
         ),
-        // Backend(module: "OpenWakeWordBackend", nativeModule: nil, vocabulary: [("openwakeword", /(?i)openwakeword/)]),
+        // The neural "Jarvis" engine: openWakeWord's front end and Friday's classifier on ONNX Runtime (loaded at run time).
+        Backend(
+            module: "NeuralWakeWordBackend", nativeModule: "COnnxRuntime",
+            vocabulary: [("onnx runtime C API", /\bcort_[a-z]/), ("OrtApi", /\bOrtApi\b/)]
+        ),
     ]
 
     /// The backend modules that own `nativeModule`.
@@ -251,8 +255,10 @@ struct ArchitectureBoundaryTests {
         "Sources/FridayPlatform/": ["Foundation", "AppKit", "Network", "Security", "ServiceManagement", "Darwin", "os", "WakeWordCore", "FridayAudio", "WakeWordKit"],
         "Sources/PorcupineBackend/": ["Foundation", "CPorcupine", "WakeWordKit"],
         "Sources/SherpaOnnxBackend/": ["Foundation", "CryptoKit", "CSherpaOnnx", "WakeWordKit"],
+        "Sources/NeuralWakeWordBackend/": ["Foundation", "CryptoKit", "COnnxRuntime", "WakeWordKit"],
         // Speech: the engine-independent contracts and Apple engines, and the sherpa-onnx engines behind them.
-        "Sources/FridaySpeech/": ["Foundation", "AVFoundation", "Speech", "NaturalLanguage", "os", "CoreAudio", "Accelerate", "FridayCore", "WakeWordKit"],
+        // AudioToolbox/CoreAudio: the output volume guard; CoreServices: media ducking (Apple Event permission, asked without a prompt).
+        "Sources/FridaySpeech/": ["Foundation", "AVFoundation", "Speech", "NaturalLanguage", "os", "CoreAudio", "AudioToolbox", "CoreServices", "Accelerate", "FridayCore", "WakeWordKit"],
         "Sources/SherpaOnnxSpeech/": ["Foundation", "os", "CSherpaOnnx", "FridaySpeech", "FridayCore"],
     ]
 

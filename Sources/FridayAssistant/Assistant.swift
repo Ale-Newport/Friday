@@ -44,6 +44,45 @@ public actor Assistant {
     private var lastSpokenReply = ""
     /// The voice reply being spoken while the model is still writing it (see `process`).
     private var voiceReply: VoiceReplyStream?
+    /// A second instance of the wake-word engine, run only while a voice command works or Friday speaks, so "Jarvis…"
+    /// interrupts (set by the composition root; nil: interruptions by the wake word are off).
+    private var interruptionEngine: (any WakeWordEngine)?
+    /// When the current voice turn's first audio reached the output (for the latency report).
+    private var turnFirstAudioAt: Double?
+
+    public func setInterruptionEngine(_ engine: (any WakeWordEngine)?) { interruptionEngine = engine }
+
+    /// Where activations are kept when the user allows it (`VoiceSettings.keepActivationSamples`).
+    private var activationSamples: ActivationSamples?
+    /// The clip of the current session's activation, labelled once we know what it was.
+    private var sessionSampleID: Task<String?, Never>?
+
+    public func setActivationSamples(_ store: ActivationSamples?) { activationSamples = store }
+
+    /// Keeps the audio around the wake word (1.8 s before the detector's end of keyword, 0.4 s after), once that much
+    /// has been recorded.
+    private func keepActivationSample(endingAt endPosition: Int, label: ActivationSamples.Label) {
+        guard settings().keepActivationSamples, let store = activationSamples else { return }
+        let recorder = listener.recorder
+        let rate = MicrophoneRecorder.sampleRate
+        sessionSampleID = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            let samples = recorder.samples(from: max(0, endPosition - rate * 18 / 10), to: endPosition + rate * 4 / 10)
+            return await store.add(samples, label: label)
+        }
+    }
+
+    private func labelSessionSample(_ label: ActivationSamples.Label) {
+        guard let pending = sessionSampleID, let store = activationSamples else { return }
+        sessionSampleID = nil
+        Task { if let id = await pending.value { await store.setLabel(label, for: id) } }
+    }
+
+    /// "That wasn't for you": the activation was a mistake (kept as such when samples are on), and the session ends.
+    static let notForYouPhrases: Set<String> = [
+        "no era para ti", "no te he llamado", "no te llamaba", "no hablaba contigo", "no estaba hablando contigo", "no era a ti",
+        "that wasnt for you", "that was not for you", "i wasnt talking to you", "not you", "i didnt call you", "wrong person",
+    ]
 
     public init(
         engine: ActionEngine, registry: ToolRegistry, planner: FridayPlanner, listener: VoiceListener, output: SpeechOutput,
@@ -216,7 +255,8 @@ public actor Assistant {
         await onTurn?(request.text, response.message, response.language)
         // Computed before `publish`: the closure holds exclusive access to `snapshot`, and reading it again from
         // inside would be an exclusivity violation (it aborted the app on every voice command).
-        let latency = latencyReport(response: response, base: voiceLatency)
+        var latency = latencyReport(response: response, base: voiceLatency)
+        if voiceLatency != nil { latency.responseAt = Date().timeIntervalSince1970 }
         publish { snapshot in
             if let index = snapshot.transcript.firstIndex(where: { $0.id == itemID }) {
                 snapshot.transcript[index].text = response.message
@@ -347,6 +387,15 @@ public actor Assistant {
     /// Seconds of audio before the detector's end-of-keyword time that belong to the command capture.
     static let commandStartMargin = 0.6
 
+    /// The margin for the engine that detected the word: as much as it typically reports the word late, plus a little.
+    /// sherpa-onnx reports ≈ 0.4 s after the word (median); the neural engine needs three steps above its threshold, so the
+    /// word ends ≈ 0.16 s before its detection (median 0.04 s after the word end in the benchmark); starting the
+    /// capture inside the name makes the recogniser hear "Jarvis, que horas" instead of "¿qué hora es?"
+    /// (docs/VOICE_LATENCY.md).
+    static func commandStartMargin(engineID: String) -> Double {
+        engineID == "neural-jarvis" ? 0.2 : commandStartMargin
+    }
+
     /// Whole utterances that stop Friday (besides what `StopCommand` recognises word by word).
     static let stopPhrases: Set<String> = ["stop", "cancel", "cancel that", "never mind", "nevermind", "forget it", "forget what i just said", "para", "cancela", "cancela eso", "olvidalo", "dejalo", "nada", "deja de hablar", "para de hablar", "no sigas", "no hables mas", "ya basta", "es suficiente", "stop talking", "that's enough", "thats enough", "be quiet", "shut up", "no more"]
     static let endPhrases: Set<String> = ["that's all", "thats all", "that is all", "thanks that's all", "thanks thats all", "thank you", "thanks", "stop listening", "go to sleep", "eso es todo", "gracias", "gracias eso es todo", "deja de escuchar", "ya esta", "nada mas", "adios", "hasta luego"]
@@ -359,6 +408,35 @@ public actor Assistant {
     public static let stopVocabulary = ["para", "cállate", "basta", "detente", "silencio", "cancela", "stop", "shut up", "quiet", "enough", "déjalo", "olvídalo", "Jarvis"]
 
     enum StopKind { case stop, hold }
+
+    /// Whether a (partial) transcript is already a whole short command, so the listener may stop waiting for more after a
+    /// brief pause: a stop or "wait", a time/date question, opening or closing one app, a music or volume control.
+    /// Anything longer, joined ("abre Chrome y busca…") or open-ended keeps the full endpoint silence.
+    static func isCompleteShortCommand(_ text: String) -> Bool {
+        let normalized = UtteranceNormalizer.normalize(text).text
+        let key = phraseKey(normalized.isEmpty ? text : normalized)
+        let words = key.split(separator: " ").map(String.init)
+        guard !words.isEmpty, words.count <= 5 else { return false }
+        if stopKind(key) != nil { return true }
+        let joiners: Set<String> = ["y", "and", "luego", "then", "despues", "after", "pero", "but", "que", "para", "con", "with", "en", "in", "de"]
+        if completeQuestions.contains(key) { return true }
+        if let first = words.first, ["abre", "abrir", "open", "cierra", "close", "quit", "lanza", "launch"].contains(first) {
+            let rest = words.dropFirst().filter { !["el", "la", "the", "app", "aplicacion"].contains($0) }
+            return (1...2).contains(rest.count) && !rest.contains(where: joiners.contains)
+        }
+        return completeControls.contains(key)
+    }
+
+    static let completeQuestions: Set<String> = [
+        "que hora es", "what time is it", "whats the time", "que dia es hoy", "que dia es", "what day is it", "que fecha es hoy",
+        "whats the date", "what's the date", "what is the date",
+    ]
+    static let completeControls: Set<String> = [
+        "pon musica", "ponme musica", "pon la musica", "play music", "play some music", "para la musica", "pausa la musica",
+        "pausa", "pause", "pause the music", "stop the music", "siguiente", "siguiente cancion", "next", "next song", "next track",
+        "cancion anterior", "previous song", "sube el volumen", "baja el volumen", "turn up the volume", "turn down the volume",
+        "volume up", "volume down", "silencia", "mute", "reanuda", "resume", "continua la musica",
+    ]
 
     /// Whether an utterance is a stop ("para", "cállate ya", "stop talking"), a hold ("espera"), or neither.
     /// "Para" as a preposition never qualifies: every word must be a stop or filler word ("para mañana" is not a stop).
@@ -402,7 +480,8 @@ public actor Assistant {
         // The runtime cancels the handler task when detection is disabled or the session times out; the listener,
         // the speech and the voice command in flight do not see that on their own.
         await withTaskCancellationHandler {
-            await runVoiceSession(wakeWordEndPosition: endPosition, activatedAt: activatedAt)
+            await runVoiceSession(wakeWordEndPosition: endPosition, activatedAt: activatedAt, confidence: event.confidence,
+                                  startMargin: Self.commandStartMargin(engineID: event.engineID))
         } onCancel: {
             Task { await self.voiceSessionCancelled() }
         }
@@ -418,19 +497,28 @@ public actor Assistant {
     /// The voice session after a wake word: verify (optionally), acknowledge, listen, act, speak, follow up.
     /// Returning ends the wake-word session. `wakeWordEndPosition` is the recorder position of the detector's
     /// end-of-keyword time.
-    func runVoiceSession(wakeWordEndPosition endPosition: Int, activatedAt: ContinuousClock.Instant = .now) async {
+    func runVoiceSession(
+        wakeWordEndPosition endPosition: Int, activatedAt: ContinuousClock.Instant = .now, confidence: Float? = nil,
+        startMargin: Double = Assistant.commandStartMargin
+    ) async {
         let clock = ContinuousClock()
         let settings = settings()
         publish { $0.inVoiceSession = true }
         defer { settle(); publish { $0.inConversation = false; $0.inVoiceSession = false } }
         var latency = LatencyReport()
-        if settings.verifyWakeWord {
-            let verification = await listener.verifyWakeWord(endingAt: endPosition, wakeWord: settings.wakeWord, margin: Self.commandStartMargin)
+        // A detector that reports a confident score needs no second opinion: the recognition of the audio around the
+        // keyword (0.3–0.6 s) is spent only on the detections it is unsure of (or on engines that report no score).
+        let confident = settings.verifyOnlyUncertain && (confidence.map { Double($0) >= settings.confidentWakeScore } ?? false)
+        latency.wakeConfidence = confidence.map(Double.init)
+        latency.activatedAt = Self.wall(activatedAt)
+        if settings.verifyWakeWord, !confident {
+            let verification = await listener.verifyWakeWord(endingAt: endPosition, wakeWord: settings.wakeWord, margin: startMargin)
             latency.wakeVerificationMs = verification.durationMs
             switch verification.outcome {
             case .rejected(let transcript):
                 Self.logger.info("activation rejected after \(verification.durationMs) ms: heard \(transcript, privacy: .private)")
                 publish { $0.lastLatency = latency }
+                keepActivationSample(endingAt: endPosition, label: .falseActivation)
                 return
             case .accepted(let transcript):
                 Self.logger.debug("wake word verified in \(verification.durationMs) ms: \(transcript, privacy: .private)")
@@ -442,7 +530,8 @@ public actor Assistant {
         // hundred milliseconds after the keyword's last sound (it needs right context), so the capture starts that
         // much earlier or the first word of a command spoken in one breath ("Jarvis what time is it") is lost; the
         // normaliser strips whatever tail of the wake word the recogniser hears.
-        var startPosition = max(0, endPosition - Int(Self.commandStartMargin * Double(MicrophoneRecorder.sampleRate)))
+        var startPosition = max(0, endPosition - Int(startMargin * Double(MicrophoneRecorder.sampleRate)))
+        keepActivationSample(endingAt: endPosition, label: .unconfirmed)
         var language = settings.promptLanguage
         switch settings.acknowledgementStyle {
         case .chime: Task { await self.output.chime() }
@@ -456,12 +545,16 @@ public actor Assistant {
         /// session — and the wake word — busy.
         var followUpDeadline: ContinuousClock.Instant?
         latency.wakeToListenMs = milliseconds(activatedAt.duration(to: clock.now))
+        latency.listeningAt = Date().timeIntervalSince1970
         while !Task.isCancelled {
             setPhase(.listening(partial: ""))
             let me = self
             // A follow-up must begin within its window: continuous talk in the room must not hold the session open.
             let giveUp = followUpDeadline.map { Double(clock.now.duration(to: $0).components.seconds) + 10 }
-            let outcome = await listener.listen(from: startPosition, waitForSpeech: waitForSpeech, giveUpAfter: giveUp) { partial in
+            let outcome = await listener.listen(
+                from: startPosition, waitForSpeech: waitForSpeech, giveUpAfter: giveUp,
+                isComplete: { Assistant.isCompleteShortCommand($0) }
+            ) { partial in
                 Task { await me.setPhase(.listening(partial: partial)) }
             }
             let turn: TurnOutcome
@@ -530,8 +623,22 @@ public actor Assistant {
 
     private func process(_ capture: UtteranceCapture, latency: inout LatencyReport, clock: ContinuousClock) async -> TurnOutcome {
         if let ended = capture.speechEndedAt { latency.speechEndToTranscriptMs = milliseconds(ended.duration(to: capture.transcriptReadyAt)) }
+        latency.endpointMs = Int(capture.quietBeforeEndpoint * 1000)
+        latency.quickEndpoint = capture.quickEndpoint
+        if let ended = capture.speechEndedAt {
+            latency.endpointAt = Self.wall(ended)
+            latency.lastSpeechAt = Self.wall(ended) - capture.quietBeforeEndpoint
+        }
+        latency.transcriptAt = Self.wall(capture.transcriptReadyAt)
         let settings = settings()
         let language = capture.language ?? LanguageDetector.detect(capture.text, fallback: .en)
+        if Self.notForYouPhrases.contains(Self.phraseKey(UtteranceNormalizer.normalize(capture.text).text)) {
+            Self.logger.info("the user said the activation was not for Friday")
+            labelSessionSample(.falseActivation)
+            await interrupt()
+            publish { $0.inConversation = false }
+            return .ended
+        }
         // "Para", "cállate", "gracias, eso es todo": stop everything and go back to waiting for the wake word, without
         // a word. "Espera": stop, and listen again, also silently.
         switch Self.stopKind(capture.text) {
@@ -546,16 +653,25 @@ public actor Assistant {
         case nil:
             break
         }
+        // A request followed the wake word: it was meant for Friday.
+        labelSessionSample(.confirmed)
         // Pending question? The engine resolves yes/no/option answers itself through the same session.
         append(TranscriptItem(role: .user, text: capture.text, source: "voice"))
         let started = clock.now
         let request = CommandRequest(text: capture.text, language: capture.language, source: .voice, session: "voice")
+        turnFirstAudioAt = nil
         let outcome = await runSpeakingAndWatching(request, latency: latency, language: language, speak: settings.speakResponses)
         latency.totalMs = milliseconds(started.duration(to: clock.now))
         let total = latency.totalMs
+        let done = Date().timeIntervalSince1970
+        let firstAudio = turnFirstAudioAt
+        let lastSpeech = latency.lastSpeechAt
         publish { snapshot in
             var merged = snapshot.lastLatency ?? LatencyReport()
             merged.totalMs = total
+            merged.speechDoneAt = done
+            merged.firstAudioAt = firstAudio
+            if let firstAudio, let lastSpeech { merged.firstAudioMs = Int((firstAudio - lastSpeech) * 1000) }
             snapshot.lastLatency = merged
         }
         switch outcome {
@@ -584,6 +700,7 @@ public actor Assistant {
         case response(EngineResponse)
         case speech(Int?)
         case stopHeard(String)
+        case wakeWord(Int)
         case idle
     }
 
@@ -593,7 +710,7 @@ public actor Assistant {
     ///  * a command still working after a few seconds gets a short "un momento", so silence never feels like a hang.
     private func runSpeakingAndWatching(_ request: CommandRequest, latency: LatencyReport, language: Language, speak: Bool) async -> VoiceTurnResult {
         let (segments, continuation) = AsyncStream<String>.makeStream()
-        let reply = VoiceReplyStream(continuation: continuation)
+        let reply = VoiceReplyStream(continuation: continuation, language: language)
         voiceReply = reply
         defer { voiceReply = nil }
         let listener = listener
@@ -601,8 +718,20 @@ public actor Assistant {
         let watchFrom = listener.recorder.position
         let acknowledge = settings().acknowledgeLongTasks
         let watch = settings().stopWatcherEnabled
+        let wakeEngine = settings().wakeWordDuringSpeech ? interruptionEngine : nil
+        let wakeWord = settings().wakeWord
+        let variants = settings().wakeWordVariants
         return await withTaskGroup(of: TurnEvent.self) { group in
             group.addTask { .response(await me.run(request, voiceLatency: latency)) }
+            if let wakeEngine {
+                group.addTask {
+                    // Friday saying the name itself (a reply that contains "Jarvis") must not interrupt it.
+                    let heard = await listener.waitForWakeWord(engine: wakeEngine, from: watchFrom) {
+                        WakeWordMatcher.matches(reply.spokenText, wakeWord: wakeWord, variants: variants)
+                    }
+                    return heard.map(TurnEvent.wakeWord) ?? .idle
+                }
+            }
             if watch {
                 group.addTask {
                     let heard = await listener.watchForCommand(from: watchFrom, language: language) { text in Assistant.stopKind(text) == .stop }
@@ -654,6 +783,15 @@ public actor Assistant {
                     await interrupt()
                     voiceReply?.finish(with: nil)
                     result = .stopped(text)
+                case .wakeWord(let position):
+                    // "Jarvis…" over Friday: stop talking and working, and listen from the name on (the words after it
+                    // decide: "para" ends the session, "espera" waits, anything else is the new command).
+                    Self.logger.info("turn: interrupted by the wake word")
+                    await output.stop()
+                    for command in running.values where command.session == "voice" { command.task.cancel() }
+                    voiceReply?.finish(with: nil)
+                    let margin = Int(Self.commandStartMargin(engineID: wakeEngine?.identifier ?? "") * Double(MicrophoneRecorder.sampleRate))
+                    result = .interrupted(max(0, position - margin))
                 case .idle:
                     break
                 }
@@ -725,8 +863,16 @@ public actor Assistant {
     }
 
     private func speechStarted() {
+        if turnFirstAudioAt == nil { turnFirstAudioAt = Date().timeIntervalSince1970 }
         if case .speaking = snapshot.phase { return }
         setPhase(.speaking(voiceReply?.spokenText ?? ""))
+    }
+
+    /// A clock instant as wall-clock seconds since 1970.
+    static func wall(_ instant: ContinuousClock.Instant) -> Double {
+        let ago = instant.duration(to: .now)
+        let (seconds, attoseconds) = ago.components
+        return Date().timeIntervalSince1970 - (Double(seconds) + Double(attoseconds) / 1e18)
     }
 
 }
@@ -752,8 +898,17 @@ final class VoiceReplyStream: @unchecked Sendable {
     var itemID: UUID?
     /// Streamed text shorter than this is not spoken until the reply is final.
     static let minimumStreamedCharacters = 40
+    /// A long answer is spoken up to about this many characters (≈ 15 s); the rest stays on screen. Questions, warnings
+    /// and failures are always spoken whole.
+    static let spokenCharacterBudget = 320
+    private var spokenCharacters = 0
+    private var capped = false
+    private let language: Language
 
-    init(continuation: AsyncStream<String>.Continuation) { self.continuation = continuation }
+    init(continuation: AsyncStream<String>.Continuation, language: Language = .en) {
+        self.continuation = continuation
+        self.language = language
+    }
 
     var hasSpoken: Bool { lock.withLock { emitted > 0 } }
     var spokenText: String { lock.withLock { roundEmitted } }
@@ -803,13 +958,26 @@ final class VoiceReplyStream: @unchecked Sendable {
             } else {
                 rest = final
             }
-            for phrase in SpeechSegmenter.segments(rest) { yield(phrase) }
+            let critical = SpokenText.isCritical(final)
+            for phrase in SpeechSegmenter.segments(rest) {
+                if capped, !critical { break }
+                yield(phrase, force: critical)
+            }
+            if capped, !critical { continuation.yield(language.pick("The rest is on screen.", "Te dejo el resto en pantalla.")) }
         }
     }
 
-    private func yield(_ phrase: String) {
-        continuation.yield(phrase)
+    private func yield(_ phrase: String, force: Bool = false) {
+        // Openings that add nothing ("Claro,", "Sure!") are not said; nor is anything past the budget of a long answer.
+        if emitted == 0, SpokenText.isFiller(phrase) { return }
+        if spokenCharacters >= Self.spokenCharacterBudget, !force {
+            capped = true
+            return
+        }
+        let text = emitted == 0 ? SpokenText.dropOpening(phrase) : phrase
+        continuation.yield(text)
         emitted += 1
+        spokenCharacters += text.count
     }
 
     static func key(_ text: String) -> String {

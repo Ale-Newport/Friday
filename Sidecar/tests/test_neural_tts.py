@@ -29,7 +29,15 @@ def api(tmp_path, monkeypatch):
     async def fake_warm(self):
         return 2
 
+    async def fake_stream(self, text, voice, rate=0, pitch=0):
+        calls.append(("stream", text, voice, rate, pitch))
+        if voice == "broken":
+            raise neural_tts.NeuralTTSError("unknown voice")
+        for piece in (b"ID3", b"fake", b"-mp3"):
+            yield piece
+
     monkeypatch.setattr(neural_tts.NeuralVoice, "synthesize", fake_synthesize)
+    monkeypatch.setattr(neural_tts.NeuralVoice, "stream", fake_stream)
     monkeypatch.setattr(neural_tts.NeuralVoice, "warm", fake_warm)
     secrets = Secrets()
     secrets._keyring = None
@@ -55,6 +63,21 @@ def test_synthesize_validates_and_reports_service_failures(api):
     failed = api.post("/api/tts/synthesize", json={"text": "hola", "voice": "broken"}, headers=AUTH)
     assert failed.status_code == 503 and failed.json()["error"]["code"] == "tts_unavailable"
     assert api.post("/api/tts/synthesize", json={"text": "hola", "voice": "x"}).status_code == 401
+
+
+def test_stream_returns_the_audio_as_it_arrives(api):
+    response = api.post("/api/tts/stream", json={"text": "Son las cinco.", "voice": "es-ES-AlvaroNeural", "rate": 10}, headers=AUTH)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/mpeg")
+    assert response.content == b"ID3fake-mp3"
+    assert api.calls == [("stream", "Son las cinco.", "es-ES-AlvaroNeural", 10, 0)]
+
+
+def test_stream_fails_before_any_audio_with_the_usual_error(api):
+    failed = api.post("/api/tts/stream", json={"text": "hola", "voice": "broken"}, headers=AUTH)
+    assert failed.status_code == 503 and failed.json()["error"]["code"] == "tts_unavailable"
+    assert api.post("/api/tts/stream", json={"text": "", "voice": "x"}, headers=AUTH).status_code == 400
+    assert api.post("/api/tts/stream", json={"text": "hola", "voice": "x"}).status_code == 401
 
 
 def test_warm_and_voices(api):

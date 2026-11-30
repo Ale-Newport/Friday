@@ -94,6 +94,35 @@ class _Connection:
                 pass
         self._ws = None
 
+    async def stream(self, text: str, voice: str, rate: int, pitch: int):
+        """Yields the MP3 bytes as the service sends them (the first arrive long before the last)."""
+        if not self.is_open:
+            await self.open()
+        assert self._ws is not None
+        request_id = uuid.uuid4().hex
+        await self._ws.send_str(ssml_headers_plus_data(request_id, date_to_string(), _ssml(text, voice, rate, pitch)))
+        sent = 0
+        async with asyncio.timeout(REQUEST_TIMEOUT):
+            async for message in self._ws:
+                if message.type == aiohttp.WSMsgType.TEXT:
+                    if "Path:turn.end" in message.data:
+                        break
+                elif message.type == aiohttp.WSMsgType.BINARY:
+                    if len(message.data) < 2:
+                        continue
+                    header_length = int.from_bytes(message.data[:2], "big")
+                    chunk = message.data[2 + header_length:]
+                    if chunk:
+                        sent += len(chunk)
+                        yield chunk
+                else:
+                    raise NeuralTTSError(f"the voice service closed the connection ({message.type.name})")
+            else:
+                raise NeuralTTSError("the voice service closed the connection")
+        self._used = time.monotonic()
+        if not sent:
+            raise NeuralTTSError("the voice service returned no audio (unknown voice?)")
+
     async def synthesize(self, text: str, voice: str, rate: int, pitch: int) -> bytes:
         if not self.is_open:
             await self.open()
@@ -174,6 +203,29 @@ class NeuralVoice:
                 except (aiohttp.ClientError, TimeoutError, ConnectionError) as again:
                     await connection.close()
                     raise NeuralTTSError(str(again) or type(again).__name__) from again
+
+    async def stream(self, text: str, voice: str, rate: int = 0, pitch: int = 0):
+        """Like `synthesize`, but yields the audio as it arrives. A connection the service closed while idle is
+        reopened once, but only before any audio was sent (a phrase is never restarted half way)."""
+        text = " ".join(text.split())
+        if not text:
+            raise NeuralTTSError("empty text")
+        self._ensure()
+        connection = next((c for c in self._connections if not c.lock.locked() and c.is_open), None)
+        connection = connection or next((c for c in self._connections if not c.lock.locked()), self._connections[0])
+        async with connection.lock:
+            for attempt in (1, 2):
+                started = False
+                try:
+                    async for chunk in connection.stream(text, voice, rate, pitch):
+                        started = True
+                        yield chunk
+                    return
+                except (aiohttp.ClientError, NeuralTTSError, TimeoutError, ConnectionError) as error:
+                    await connection.close()
+                    if started or attempt == 2:
+                        raise NeuralTTSError(str(error) or type(error).__name__) from error
+                    log.info("neural voice stream retry after: %s", error)
 
     async def close(self) -> None:
         for connection in self._connections:

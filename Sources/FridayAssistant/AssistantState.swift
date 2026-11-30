@@ -76,6 +76,10 @@ public struct LatencyReport: Sendable, Hashable, Codable {
     public var wakeToListenMs: Int?
     /// Time spent transcribing the audio around the wake word (only with `VoiceSettings.verifyWakeWord`).
     public var wakeVerificationMs: Int?
+    /// The detector's score for this activation (engines that report one).
+    public var wakeConfidence: Double?
+    /// Speech end → the endpoint decision (the silence the listener waited for).
+    public var endpointMs: Int?
     public var speechEndToTranscriptMs: Int?
     public var routingMs: Int?
     public var planningMs: Int?
@@ -83,6 +87,18 @@ public struct LatencyReport: Sendable, Hashable, Codable {
     public var toolsMs: Int?
     public var firstAudioMs: Int?
     public var totalMs: Int?
+    // Wall-clock instants (seconds since 1970) of each stage, so a harness that knows when it played the audio can
+    // compute every interval (docs/VOICE_LATENCY.md): activation, listening, the last speech the endpoint waited after,
+    // the endpoint decision, the transcript, the response, the first audio handed to the output, the end of speaking.
+    public var activatedAt: Double?
+    public var listeningAt: Double?
+    public var lastSpeechAt: Double?
+    public var endpointAt: Double?
+    public var transcriptAt: Double?
+    public var responseAt: Double?
+    public var firstAudioAt: Double?
+    public var speechDoneAt: Double?
+    public var quickEndpoint: Bool?
     public var path: String?
     public var provider: String?
     public var model: String?

@@ -42,6 +42,20 @@ else
   echo "warning: Vendor/SherpaOnnx is incomplete — run Scripts/fetch-sherpa.sh. The app builds, but the wake word and Kokoro will show as not installed."
 fi
 
+# --- Neural "Jarvis" engine: openWakeWord's front end (Vendor/NeuralWakeWord) + Friday's classifier (Models/WakeWord) --
+NEURAL="${SRCROOT}/Vendor/NeuralWakeWord/models"
+CLASSIFIER="${SRCROOT}/Models/WakeWord"
+if [[ -f "${NEURAL}/melspectrogram.onnx" && -f "${NEURAL}/embedding_model.onnx" && -f "${CLASSIFIER}/jarvis.onnx" ]]; then
+  mkdir -p "${ENGINES}/neural-jarvis"
+  cp -f "${NEURAL}/melspectrogram.onnx" "${NEURAL}/embedding_model.onnx" "${ENGINES}/neural-jarvis/"
+  cp -f "${CLASSIFIER}/jarvis.onnx" "${ENGINES}/neural-jarvis/jarvis.onnx"
+  [[ -f "${CLASSIFIER}/jarvis.json" ]] && cp -f "${CLASSIFIER}/jarvis.json" "${ENGINES}/neural-jarvis/jarvis.json"
+  [[ -f "${CLASSIFIER}/hard-negatives.f32" ]] && cp -f "${CLASSIFIER}/hard-negatives.f32" "${ENGINES}/neural-jarvis/hard-negatives.f32"
+  echo "Embedded the neural wake-word models"
+else
+  echo "note: the neural wake-word models are missing — run Scripts/fetch-neural-wakeword.sh (Friday falls back to sherpa-onnx)."
+fi
+
 # --- Speech models: Kokoro (multilingual) and Silero VAD ----------------------------------------------------------
 SPEECH_SRC="${SRCROOT}/Vendor/Speech"
 if [[ -d "${SPEECH_SRC}/kokoro-multi-lang-v1_0" ]]; then

@@ -40,6 +40,9 @@ final class AppModel {
     var voiceLesson: VoiceLessonModel?
     var voiceLessonUnavailable: String?
     var voiceProfile: VoiceProfile?
+    /// The activations kept to improve recognition (when allowed), and what learning from them last said.
+    var activationSampleCounts: (confirmed: Int, falseActivations: Int, other: Int) = (0, 0, 0)
+    var activationLearning: String?
 
     // Settings
     private(set) var voice: VoiceSettings
@@ -537,6 +540,58 @@ final class AppModel {
         ttsEngines = await composition.output.availableEngines()
         recognizers = await composition.listener.availableRecognizers()
         voices = await composition.output.voices(engineID: voice.ttsEngineID)
+    }
+
+    // MARK: Learning from kept activations
+
+    func refreshActivationSamples() {
+        let store = composition.activationSamples
+        Task {
+            let entries = await store.entries()
+            activationSampleCounts = (entries.filter { $0.label == .confirmed }.count, entries.filter { $0.label == .falseActivation }.count,
+                                      entries.filter { $0.label == .unconfirmed }.count)
+        }
+    }
+
+    func deleteActivationSamples() {
+        let store = composition.activationSamples
+        Task {
+            await store.removeAll()
+            refreshActivationSamples()
+            activationLearning = t("All kept activations were deleted.", "Se han borrado todas las activaciones guardadas.")
+        }
+    }
+
+    /// Runs the engine's calibration on the kept activations: confirmed ones are the person's wake word, false ones are
+    /// talk that must not wake Friday. Installed only if it helps (the previous profile is kept and can be restored).
+    func learnFromActivationSamples() {
+        let composition = composition
+        let engineID = wakeSettings.engineID
+        let sensitivity = wakeSettings.sensitivity
+        activationLearning = t("Learning from your activations…", "Aprendiendo de tus activaciones…")
+        Task {
+            guard let trainer = composition.voiceTrainer(engineID: engineID) else {
+                activationLearning = t("The wake-word engine in use cannot learn a voice.", "El motor de activación en uso no puede aprender una voz.")
+                return
+            }
+            let material = await composition.activationSamples.trainingMaterial()
+            let recordings = VoiceRecordings(utterances: material.wakeWords.map { .init(samples: $0, source: "activation") }, ordinaryTalk: material.notWakeWords)
+            do {
+                let report = try await trainer.learn(recordings, composition.wakeEnvironment(sensitivity: sensitivity)) { _ in }
+                if report.isImprovement {
+                    _ = try trainer.install(report)
+                    _ = await composition.wakeRuntime.reloadEngine()
+                    voiceProfile = trainer.currentProfile()
+                }
+                let verdict: String = switch report.verdict {
+                case .improved: t("Installed: it now hears \(report.heardAfter) of \(report.total) of your activations (\(report.heardBefore) before).", "Instalado: ahora oye \(report.heardAfter) de \(report.total) activaciones tuyas (antes \(report.heardBefore)).")
+                case .notImproved(let reason), .notEnoughSpeech(let reason): reason
+                }
+                activationLearning = verdict
+            } catch {
+                activationLearning = error.localizedDescription
+            }
+        }
     }
 
     func previewVoice(language: Language) {

@@ -14,6 +14,7 @@ import FridayPlatform
 import FridaySidecar
 import FridaySpeech
 import PorcupineBackend
+import NeuralWakeWordBackend
 import SherpaOnnxBackend
 import SherpaOnnxSpeech
 import WakeWordCore
@@ -72,8 +73,13 @@ final class AppComposition {
     let recorder = MicrophoneRecorder(seconds: 30)
     let speechResources: SherpaOnnxSpeechResources
     let kokoro: KokoroTextToSpeech
-    let neuralVoice = NeuralTextToSpeech()
+    let neuralVoice: NeuralTextToSpeech
     let output: SpeechOutput
+    let volumeGuard: OutputVolumeGuard
+    let volumeRecord: URL
+    let ducker = MediaDucker()
+    /// Activations kept to improve recognition — only when the user turns it on (Settings ▸ Voice).
+    let activationSamples = ActivationSamples(directory: JarvisPaths.applicationSupportDirectory().appendingPathComponent("Voice/Activations", isDirectory: true))
     let listener: VoiceListener
     /// App names, playlists and contacts' first names for the recogniser (see ``RecognitionVocabulary``).
     let vocabulary: RecognitionVocabulary
@@ -95,6 +101,9 @@ final class AppComposition {
             searchDirectories: [bundle.resourceURL?.appendingPathComponent("Engines"), directories.userModels].compactMap { $0 },
             libraryDirectories: [bundle.privateFrameworksURL].compactMap { $0 })
         wakeRegistry = WakeWordEngineRegistry([
+            // First = default: the neural engine trained for how Spanish and English speakers say "Jarvis"
+            // (docs/WAKE_WORD_BENCHMARK.md); sherpa-onnx stays available in Settings.
+            NeuralWakeWordBackend.descriptor(profileDirectory: directories.userModels),
             SherpaOnnxBackend.descriptor(profileDirectory: directories.userModels, referenceSpeechCache: directories.referenceSpeech),
             PorcupineBackend.descriptor,
             MockWakeWordEngine.descriptor(),
@@ -148,9 +157,16 @@ final class AppComposition {
             history: history, fallbackLanguage: Self.systemLanguage)
 
         // Speech
+        neuralVoice = NeuralTextToSpeech(streamingEnabled: { settingsStore.voiceSettings.streamOnlineVoice })
         speechResources = SherpaOnnxSpeechResources.locate(bundle: bundle) ?? SherpaOnnxSpeechResources.developmentDefault(repositoryRoot: Self.repositoryRoot)
         kokoro = KokoroTextToSpeech(resources: speechResources)
-        output = SpeechOutput(engines: [neuralVoice, PiperTextToSpeech(resources: speechResources), kokoro, AppleTextToSpeech()]) { settingsStore.voiceSettings }
+        // The temporary volume floor keeps its record next to Friday's other data, so a crash mid-sentence is undone at launch.
+        volumeRecord = JarvisPaths.applicationSupportDirectory().appendingPathComponent("volume-restore.json")
+        volumeGuard = OutputVolumeGuard(recordURL: volumeRecord) { settingsStore.voiceSettings.audibility }
+        OutputVolumeGuard.restore(fromRecordAt: volumeRecord)
+        output = SpeechOutput(
+            engines: [neuralVoice, PiperTextToSpeech(resources: speechResources), kokoro, AppleTextToSpeech()],
+            volumeGuard: volumeGuard, ducker: ducker) { settingsStore.voiceSettings }
         // One detector (one loaded Silero model), reset per utterance, rather than a new ONNX session per listen.
         let detectors = VoiceActivityDetectorCache(resources: speechResources)
         // The stop-command watcher (next to the main listener) uses the energy detector: Silero does not report a lone
@@ -229,6 +245,8 @@ final class AppComposition {
     func startServices() async {
         ipc.apply(enabled: engineSettings.snapshot().ipcEnabled)
         await wakeRuntime.start()
+        await installInterruptionEngine()
+        await assistant.setActivationSamples(activationSamples)
         let assistant = self.assistant
         let scheduler = CommandScheduler(store: scheduleStore) { item in
             await assistant.submit(item.command, source: "schedule", session: "schedule", speak: true)
@@ -250,6 +268,20 @@ final class AppComposition {
         await installVocabularyProvider { await vocabulary.current() }
         Task.detached(priority: .utility) { await vocabulary.update() }
         startSidecar()
+    }
+
+    /// A second instance of the wake-word engine in use, run by the assistant only while a voice command works or Friday
+    /// speaks, so that "Jarvis, para" / "Jarvis, espera" / a new command interrupts it (VoiceListener.waitForWakeWord).
+    func installInterruptionEngine() async {
+        let engineID = await wakeRuntime.snapshot().engine?.id ?? initialWakeSettings.engineID
+        guard let descriptor = wakeRegistry[engineID] ?? wakeRegistry[initialWakeSettings.engineID] else { return }
+        do {
+            let engine = try descriptor.makeEngine(wakeEnvironment(sensitivity: VoiceListener.interruptionSensitivity))
+            try await engine.initialize()
+            await assistant.setInterruptionEngine(engine)
+        } catch {
+            JarvisLog.app.error("interruption detector unavailable: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// The trainer of the wake-word engine in use (the free engine learns how the person says the word).
@@ -313,7 +345,11 @@ final class AppComposition {
                 }
                 return data
             },
-            warm: { _ = try? await client.post("api/tts/warm", nil, timeout: 4) })
+            warm: { _ = try? await client.post("api/tts/warm", nil, timeout: 4) },
+            // Streamed: playback starts after ~0.2 s instead of after the whole phrase (docs/VOICE_LATENCY.md).
+            stream: { text, voice, rate in
+                client.postStream("api/tts/stream", .object(["text": .string(text), "voice": .string(voice), "rate": .int(rate)]), timeout: 6)
+            })
         // faster-whisper, asked only about the utterances Apple's recogniser is unsure of.
         await listener.setSecondOpinion { samples, language in
             var data = Data(capacity: samples.count * 4)
@@ -365,6 +401,7 @@ final class AppComposition {
     func shutdownImmediately() {
         wakeRuntime.shutdownImmediately()
         ipc.stop()
+        OutputVolumeGuard.restore(fromRecordAt: volumeRecord)   // quitting mid-sentence leaves the volume as it was
     }
 }
 

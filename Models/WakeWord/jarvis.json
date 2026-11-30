@@ -1,0 +1,270 @@
+{
+ "name": "jarvis-ens-r3",
+ "trained": "2026-11-30 16:58",
+ "arch": "ensemble(jarvis-dnn-r3+jarvis-core-r3)",
+ "params": 427778,
+ "input": "openWakeWord v0.5.1 front end: 16 speech embeddings (1.28 s) × 96",
+ "thresholds": {
+  "strict": 0.9995,
+  "balanced": 0.98,
+  "sensitive": 0.8
+ },
+ "patience": 3,
+ "personalization": {
+  "length": 12,
+  "weight": 0.7,
+  "scoreFloor": 0.1,
+  "margin": 0.03,
+  "minimumThreshold": 0.6,
+  "maximumThreshold": 0.97,
+  "minimumUtterances": 6
+ },
+ "training": "Tools/WakeWordLab (lab.build_corpus, lab.train); voices of the test sets never used",
+ "benchmark": {
+  "neg-test+ood-clean": {
+   "recall": 0.0,
+   "events": 71,
+   "hours": 1.721,
+   "clip_false_accepts": 71,
+   "clips": 1402
+  },
+  "neg-test+ood-loud": {
+   "recall": 0.0,
+   "events": 81,
+   "hours": 1.721,
+   "clip_false_accepts": 81,
+   "clips": 1402
+  },
+  "neg-test+ood-quiet": {
+   "recall": 0.0,
+   "events": 91,
+   "hours": 1.721,
+   "clip_false_accepts": 91,
+   "clips": 1402
+  },
+  "neg-val-clean": {
+   "recall": 0.0,
+   "events": 11,
+   "hours": 0.245,
+   "clip_false_accepts": 11,
+   "clips": 207
+  },
+  "neg-val-loud": {
+   "recall": 0.0,
+   "events": 9,
+   "hours": 0.245,
+   "clip_false_accepts": 9,
+   "clips": 207
+  },
+  "neg-val-quiet": {
+   "recall": 0.0,
+   "events": 13,
+   "hours": 0.245,
+   "clip_false_accepts": 13,
+   "clips": 207
+  },
+  "pos-ood-clean": {
+   "recall": 0.7611241217798594,
+   "events": 0,
+   "hours": 0.952,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-ood-far": {
+   "recall": 0.6088992974238876,
+   "events": 0,
+   "hours": 0.952,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-ood-fast": {
+   "recall": 0.6100702576112412,
+   "events": 0,
+   "hours": 0.88,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-ood-music": {
+   "recall": 0.5644028103044496,
+   "events": 0,
+   "hours": 0.952,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-ood-noise": {
+   "recall": 0.6627634660421545,
+   "events": 0,
+   "hours": 0.952,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-ood-quiet": {
+   "recall": 0.7201405152224825,
+   "events": 0,
+   "hours": 0.952,
+   "clip_false_accepts": 0,
+   "clips": 854
+  },
+  "pos-test-babble": {
+   "recall": 0.5953002610966057,
+   "events": 7,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-clean": {
+   "recall": 0.9451697127937336,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-far": {
+   "recall": 0.8446475195822454,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-fast": {
+   "recall": 0.8942558746736292,
+   "events": 0,
+   "hours": 1.561,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-loud": {
+   "recall": 0.9477806788511749,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-music": {
+   "recall": 0.8309399477806788,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-noise": {
+   "recall": 0.9223237597911227,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-quiet": {
+   "recall": 0.9327676240208878,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-slow": {
+   "recall": 0.8720626631853786,
+   "events": 0,
+   "hours": 1.839,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-test-whisper": {
+   "recall": 0.9086161879895561,
+   "events": 0,
+   "hours": 1.685,
+   "clip_false_accepts": 0,
+   "clips": 1532
+  },
+  "pos-val-clean": {
+   "recall": 0.9759036144578314,
+   "events": 0,
+   "hours": 0.447,
+   "clip_false_accepts": 0,
+   "clips": 415
+  },
+  "pos-val-far": {
+   "recall": 0.8698795180722891,
+   "events": 0,
+   "hours": 0.447,
+   "clip_false_accepts": 0,
+   "clips": 415
+  },
+  "pos-val-music": {
+   "recall": 0.8650602409638555,
+   "events": 0,
+   "hours": 0.447,
+   "clip_false_accepts": 0,
+   "clips": 415
+  },
+  "pos-val-quiet": {
+   "recall": 0.9734939759036144,
+   "events": 0,
+   "hours": 0.447,
+   "clip_false_accepts": 0,
+   "clips": 415
+  },
+  "self-test+ood-clean": {
+   "recall": 0.0,
+   "events": 0,
+   "hours": 0.099,
+   "clip_false_accepts": 0,
+   "clips": 85
+  },
+  "self-test+ood-loud": {
+   "recall": 0.0,
+   "events": 0,
+   "hours": 0.099,
+   "clip_false_accepts": 0,
+   "clips": 85
+  },
+  "self-val-clean": {
+   "recall": null,
+   "events": 0,
+   "hours": 0.001,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "self-val-loud": {
+   "recall": null,
+   "events": 0,
+   "hours": 0.001,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "stream-music": {
+   "recall": null,
+   "events": 0,
+   "hours": 1.0,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "stream-noise": {
+   "recall": null,
+   "events": 0,
+   "hours": 0.708,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "stream-speech-en": {
+   "recall": null,
+   "events": 0,
+   "hours": 6.026,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "stream-speech-es": {
+   "recall": null,
+   "events": 4,
+   "hours": 6.345,
+   "clip_false_accepts": 0,
+   "clips": 0
+  },
+  "stream-tv-es": {
+   "recall": null,
+   "events": 2,
+   "hours": 1.063,
+   "clip_false_accepts": 0,
+   "clips": 0
+  }
+ }
+}

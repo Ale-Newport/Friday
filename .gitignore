@@ -67,6 +67,7 @@ Vendor/Whisper/
 Vendor/VAD/
 Vendor/Speech/*
 !Vendor/Speech/speech.lock
+Vendor/NeuralWakeWord/models/
 
 # ── Local tooling, AI-agent files and private drafts (kept on the maintainer's machine) ──
 .claude/

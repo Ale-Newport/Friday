@@ -5,6 +5,31 @@ All notable changes to Friday are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Neural "Jarvis" wake-word engine** (new default): a classifier trained for "Jarvis" / "Hey Jarvis" as Spanish and
+  English speakers say them (English J, Spanish jota, "Yarvis", "Jarbis"…), over openWakeWord's front end, on the ONNX
+  Runtime Friday already ships. On held-out voices: 95 % heard in a quiet room (sherpa-onnx: 73 %), 89 % at a distance
+  (13 %), 3 activations in 6.35 h of real Spanish speech (12; 41 at the previous maximum sensitivity), reported 42 ms
+  after the word instead of 396 ms. See docs/WAKE_WORD_BENCHMARK.md.
+- **Calibration of the user's own "Jarvis"** (compact lesson, voice templates, installed only when a held-out check shows
+  a gain; previous profile kept), and optional **learning from kept activations** with consent, review and deletion
+  (docs/VOICE_PERSONALIZATION.md).
+- **"Jarvis" interrupts** Friday while it works or speaks ("Jarvis, para / espera / …"); "no era para ti" marks a false
+  activation.
+- **Loudness**: one level for every voice with a limiter and click-free joins; Music/Spotify lowered while Friday listens
+  and speaks; optional, consent-based temporary volume floor per output kind with crash-safe restoration
+  (docs/AUDIO_VOLUME_CONTROL.md).
+- `Tools/WakeWordLab`: reproducible corpus, training, engine comparison, personalisation simulation, TTS comparison and
+  end-to-end latency harness. `friday-bench kws-batch` / `nkws-batch`.
+
+### Changed
+- From the end of "Jarvis" to listening: ≈ 626 ms → ≈ 30 ms (detection, and the speech check only for uncertain
+  detections). Quick endpoint for complete short commands; streamed online voice (first audio 0.30 s vs 0.58 s); cache
+  for short repeated phrases; the output engine stops after 20 s idle (docs/VOICE_LATENCY.md).
+- Spoken replies: no filler openings, symbols read naturally, long answers stop with "Te dejo el resto en pantalla"
+  (never questions, warnings or failures); "¿Qué hora es?" → "Son las 17:43."; "Chrome abierto." only after the app
+  opened.
+
 ## [0.2.0] — 2026-11-19
 
 ### Added

@@ -65,7 +65,9 @@ extension AppModel {
             return
         }
         voiceLessonUnavailable = nil
-        let script = VoiceLessonScript.friday(spanish: language == .es, variants: voice.wakeWordVariants)
+        let script = trainer.lessonStyle == .compact
+            ? VoiceLessonScript.calibration(spanish: language == .es)
+            : VoiceLessonScript.friday(spanish: language == .es, variants: voice.wakeWordVariants)
         let composition = composition
         let lesson = VoiceLesson(
             script: script, runtime: composition.wakeRuntime, trainer: trainer,

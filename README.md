@@ -55,13 +55,13 @@ came from it. The same commands work by voice.
 
 | | |
 |---|---|
-| 🎙️ **Voice** | Local “Jarvis” wake word (sherpa-onnx, no key, no network) · on-device recognition (Apple `SpeechAnalyzer`) with your app, playlist and contact names · follow-ups without the wake word · barge-in · “para” / “stop” ends everything silently |
+| 🎙️ **Voice** | Local “Jarvis” / “Hey Jarvis” wake word trained for Spanish and English pronunciations (95 % of held-out voices, ≈ 40 ms after the word; [benchmark](docs/WAKE_WORD_BENCHMARK.md)) · “Jarvis, para” interrupts · on-device recognition (Apple `SpeechAnalyzer`) with your app, playlist and contact names · follow-ups without the wake word · barge-in · “para” / “stop” ends everything silently |
 | 🗣️ **Spoken replies** | Natural neural voices that start talking while the answer is still being written; offline Piper (Spanish), Kokoro and Apple voices as fallbacks |
 | 🧠 **Understanding** | Deterministic fast path for everyday commands (milliseconds, no model), Laya intent routing, and an LLM planner with tool discovery and clarifying questions |
 | 🖥️ **Your Mac** | Apps, windows, Accessibility-based computer control, “what's on my screen?”, files, system controls |
 | 🌐 **The web** | An autonomous Chrome agent (DevTools Protocol) that browses, compares, fills forms and downloads — with approval prompts |
 | 🗂️ **Memory** | Preferences, facts and routines in a local SQLite store (“remember that…”, “every morning…”) |
-| 🎯 **Train “Jarvis”** | A short lesson that learns how *you* say the wake word and checks it over noise and music |
+| 🎯 **Train “Jarvis”** | A two-minute calibration that learns how *you* say the wake word, kept only if it measurably helps ([how](docs/VOICE_PERSONALIZATION.md)) |
 | ⌨️ **Scriptable** | `fridayctl` sends any command, plays a recording into the voice pipeline, or synthesises speech for tests |
 
 See the **[capability matrix](docs/CAPABILITY_MATRIX.md)** for what is verified live, what is unit-tested and what
@@ -115,7 +115,7 @@ $CTL --tools | head                                        # the typed tools Fri
 
 ```mermaid
 flowchart LR
-    Mic[🎙️ Microphone] --> WW[Wake word<br/>sherpa-onnx, local]
+    Mic[🎙️ Microphone] --> WW[Wake word<br/>neural “Jarvis”, local]
     WW --> STT[Speech recognition<br/>Apple SpeechAnalyzer, ES + EN]
     Chat[⌨️ Chat / fridayctl] --> Norm
     STT --> Norm[Normaliser]
@@ -168,5 +168,5 @@ and questions are welcome in [Discussions](https://github.com/Ale-Newport/Friday
 ## License
 
 Friday's own code is released under the **[MIT License](LICENSE)**. Reused work keeps its license and attribution:
-sherpa-onnx, ONNX Runtime, Kokoro, Silero, Laya / laya-mlx, jev-ultrafast / laya-ultrafast / browser-harness,
+sherpa-onnx, ONNX Runtime, openWakeWord (front end), Kokoro, Silero, Laya / laya-mlx, jev-ultrafast / laya-ultrafast / browser-harness,
 atticus-mac and Plip — see **[NOTICE.md](NOTICE.md)** and [NOTICE-ATTICUS.md](NOTICE-ATTICUS.md).

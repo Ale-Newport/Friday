@@ -4,16 +4,27 @@ Each item names the technical cause. "Platform" means Apple exposes no supported
 
 ## Voice
 
-* **Spanish speech can trigger the wake-word detector** ("ya había" ≈ "Jarvis"): the free keyword model is bilingual
-  Chinese/English and the level normaliser that makes quiet speech detectable also lets look-alikes through. Mid
-  sensitivity is the measured compromise; the Speech project's voice lesson (Teach Friday your voice) reduces misses
-  and false activations for your voice. A Spanish-specific keyword model does not exist in sherpa-onnx's releases.
+* **Wake word in a room full of Spanish speech.** The default neural engine wakes ≈ 0.5 times per hour of continuous
+  real Spanish speech and 0 per hour of English (docs/WAKE_WORD_BENCHMARK.md; sherpa-onnx at the old maximum
+  sensitivity: 6.5/h and 2.5/h). The remaining triggers are words like *hallarlo*, *llevarlos*, *gallardo*, acoustically
+  the "Yarvis" pronunciation Friday is built to accept; their scores are as high as a real "Jarvis", so neither the
+  slider nor the speech check of uncertain detections removes them. Turning "Only when the detector is unsure" off
+  transcribes every activation (≈ 0.15–0.3 s more) and drops those that contain no form of the name.
+* **Measured on synthetic speakers.** No recordings of real people saying "Jarvis" the Spanish way exist publicly; the
+  engine was chosen on 1 600 synthetic voices and 13 h of real (non-wake-word) speech. The calibration measures it on
+  your voice (held-out recordings, before and after).
+* **Babble** — someone else talking over your "Jarvis" — is the hardest condition (≈ 63 % heard).
 * **Changing the wake word** needs a keyword spelling the model's phoneme set can express; "Jarvis" ships with four
   spellings. Other words work by editing the keyword file (Settings ▸ General explains); accuracy is not guaranteed.
 * **Language identification is per utterance, not per word**: Apple's `SpeechTranscriber` is one locale per
   transcriber. Friday runs an English and a Spanish transcriber on the same audio and keeps the better hypothesis, so
   code-switched sentences come back mostly right from the dominant language's lane, but a single foreign word may be
   spelt phonetically. Whisper (optional, via the sidecar, `mlx-whisper`) is better at mixed sentences and worse at latency.
+* **Interrupting with "Jarvis"** works while Friday works or speaks (a second detector at a stricter setting); "para",
+  "cállate", "stop" work without the name. Not tested live with AirPods or external speakers on this Mac.
+* **Raising the Mac's volume** for Friday (off unless enabled) raises every app's audio for the length of the reply:
+  macOS has no per-app volume above the system's. Music and Spotify are lowered at the same time; a video in a browser is
+  not. AirPlay and virtual outputs are never changed; a hardware mute is respected unless allowed.
 * **Barge-in** uses the microphone while Friday speaks through the speakers. There is no acoustic echo cancellation
   (voice-processing I/O changes the capture format the wake-word engine was calibrated on), so the detector measures
   the playback level through the microphone during the first 0.8 s of each reply and only counts sustained sound at

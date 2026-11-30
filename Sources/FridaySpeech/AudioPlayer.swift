@@ -34,6 +34,10 @@ public actor SpeechPlayer {
     private var finishedScheduling = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var watchdog: Task<Void, Never>?
+    /// Stops the output engine after a while without speech: a running engine renders silence continuously, which costs
+    /// CPU and energy while Friday is idle. Kept running for `idleShutdown` so back-to-back replies start at once.
+    private var idleStop: Task<Void, Never>?
+    public static let idleShutdown: Duration = .seconds(20)
     private var configurationObserver: NotificationObserver?
     public private(set) var isPlaying = false
     /// Utterances that continued on a new output device, and ones given up (diagnostics and tests).
@@ -60,6 +64,8 @@ public actor SpeechPlayer {
     }
 
     private func prepare(sampleRate: Double) throws {
+        idleStop?.cancel()
+        idleStop = nil
         observeConfigurationChanges()
         if engine.isRunning, attachedRate == sampleRate { return }
         if engine.isRunning { engine.stop() }
@@ -224,7 +230,28 @@ public actor SpeechPlayer {
         let pending = waiters
         waiters.removeAll()
         for waiter in pending { waiter.resume() }
+        scheduleIdleStop()
     }
+
+    private func scheduleIdleStop() {
+        idleStop?.cancel()
+        let generation = generation
+        idleStop = Task { [weak self] in
+            try? await Task.sleep(for: SpeechPlayer.idleShutdown)
+            guard !Task.isCancelled else { return }
+            await self?.stopIfIdle(since: generation)
+        }
+    }
+
+    private func stopIfIdle(since generation: Int) {
+        guard !isPlaying, engine.isRunning else { return }
+        engine.stop()
+        attachedRate = 0
+        Self.logger.debug("output engine stopped after \(Self.idleShutdown) without speech")
+    }
+
+    /// Whether the output engine is running (diagnostics and tests).
+    public var isOutputRunning: Bool { engine.isRunning }
 
     /// Stops immediately. Any `play` in progress returns `false`.
     public func stop() {

@@ -19,6 +19,7 @@ help:
 bootstrap:
 	Scripts/fetch-sherpa.sh
 	Scripts/fetch-speech-models.sh
+	Scripts/fetch-neural-wakeword.sh
 	cd Sidecar && uv sync
 	$(MAKE) project
 
