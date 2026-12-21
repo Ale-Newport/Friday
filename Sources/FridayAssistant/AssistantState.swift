@@ -8,6 +8,8 @@ public enum AssistantPhase: Sendable, Hashable {
     case thinking
     case acting(String)
     case speaking(String)
+    /// Full duplex: Friday paused its reply because the person is talking over it, and listens (live words).
+    case interrupted(partial: String)
     case waiting(String)
     case error(String)
 

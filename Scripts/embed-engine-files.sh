@@ -56,7 +56,7 @@ else
   echo "note: the neural wake-word models are missing — run Scripts/fetch-neural-wakeword.sh (Friday falls back to sherpa-onnx)."
 fi
 
-# --- Speech models: Kokoro (multilingual) and Silero VAD ----------------------------------------------------------
+# --- Speech models: Kokoro (multilingual), Piper, Smart Turn and Silero VAD ------------------------------------------
 SPEECH_SRC="${SRCROOT}/Vendor/Speech"
 if [[ -d "${SPEECH_SRC}/kokoro-multi-lang-v1_0" ]]; then
   rsync -a --delete "${SPEECH_SRC}/kokoro-multi-lang-v1_0/" "${SPEECH}/kokoro-multi-lang-v1_0/"
@@ -69,6 +69,12 @@ if [[ -d "${SPEECH_SRC}/piper-es_ES-miro-high" ]]; then
   echo "Embedded the Piper Spanish voice"
 else
   echo "note: Vendor/Speech/piper-es_ES-miro-high is missing — run Scripts/fetch-speech-models.sh (offline Spanish falls back to Kokoro)."
+fi
+if [[ -f "${SPEECH_SRC}/smart-turn-v3.2/smart-turn-v3.2-cpu.onnx" ]]; then
+  rsync -a --delete "${SPEECH_SRC}/smart-turn-v3.2/" "${SPEECH}/smart-turn-v3.2/"
+  echo "Embedded the end-of-turn model"
+else
+  echo "note: Vendor/Speech/smart-turn-v3.2 is missing — run Scripts/fetch-speech-models.sh (turns end on silence and words alone)."
 fi
 if [[ -f "${SPEECH_SRC}/silero_vad.onnx" ]]; then
   cp -f "${SPEECH_SRC}/silero_vad.onnx" "${SPEECH}/silero_vad.onnx"

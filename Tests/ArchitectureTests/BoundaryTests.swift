@@ -41,6 +41,11 @@ struct ArchitectureBoundaryTests {
             module: "NeuralWakeWordBackend", nativeModule: "COnnxRuntime",
             vocabulary: [("onnx runtime C API", /\bcort_[a-z]/), ("OrtApi", /\bOrtApi\b/)]
         ),
+        // The end-of-turn model (Smart Turn) runs on the same ONNX Runtime loader.
+        Backend(
+            module: "SmartTurnBackend", nativeModule: "COnnxRuntime",
+            vocabulary: [("onnx runtime C API", /\bcort_[a-z]/), ("OrtApi", /\bOrtApi\b/)]
+        ),
     ]
 
     /// The backend modules that own `nativeModule`.
@@ -260,6 +265,7 @@ struct ArchitectureBoundaryTests {
         // AudioToolbox/CoreAudio: the output volume guard; CoreServices: media ducking (Apple Event permission, asked without a prompt).
         "Sources/FridaySpeech/": ["Foundation", "AVFoundation", "Speech", "NaturalLanguage", "os", "CoreAudio", "AudioToolbox", "CoreServices", "Accelerate", "FridayCore", "WakeWordKit"],
         "Sources/SherpaOnnxSpeech/": ["Foundation", "os", "CSherpaOnnx", "FridaySpeech", "FridayCore"],
+        "Sources/SmartTurnBackend/": ["Foundation", "Accelerate", "COnnxRuntime", "FridaySpeech", "FridayCore"],
     ]
 
     @Test func everyModuleImportsOnlyWhatItsLayerAllows() {

@@ -119,7 +119,7 @@ struct VoiceCaptureTests {
     @Test func theTapSeesEveryBufferWhetherOrNotAnEngineListens() {
         let (pipeline, _) = WakeWordPipelineTests.makePipeline()
         let capture = VoiceCapture()
-        pipeline.setAudioTap { samples, rate in capture.append(samples, sampleRate: rate) }
+        pipeline.setAudioTap { samples, rate, _ in capture.append(samples, sampleRate: rate) }
         Audio.feed(pipeline, seconds: 1, sampleRate: 48_000)   // no engine installed
         #expect(abs(capture.seconds - 1) < 0.05, "\(capture.seconds)")
 
@@ -135,7 +135,7 @@ struct VoiceCaptureTests {
     @Test func theTapReceivesTheMicrophonesOwnRateAndSamples() {
         let (pipeline, _) = WakeWordPipelineTests.makePipeline()
         let seen = Protected<[(count: Int, rate: Double, first: Float)]>([])
-        pipeline.setAudioTap { samples, rate in seen.withLock { $0.append((samples.count, rate, samples.first ?? 0)) } }
+        pipeline.setAudioTap { samples, rate, _ in seen.withLock { $0.append((samples.count, rate, samples.first ?? 0)) } }
         pipeline.ingest([0.25, 0.5, 0.75, 1.0], sampleRate: 44_100, hostTime: .now)
         let all = seen.get()
         #expect(all.count == 1 && all[0].count == 4 && all[0].rate == 44_100 && all[0].first == 0.25)
@@ -144,7 +144,7 @@ struct VoiceCaptureTests {
     @Test func removingTheTapStopsTheDelivery() {
         let (pipeline, _) = WakeWordPipelineTests.makePipeline()
         let calls = Protected(0)
-        pipeline.setAudioTap { _, _ in calls.withLock { $0 += 1 } }
+        pipeline.setAudioTap { _, _, _ in calls.withLock { $0 += 1 } }
         pipeline.ingest([0.1, 0.2], sampleRate: 48_000, hostTime: .now)
         pipeline.setAudioTap(nil)
         pipeline.ingest([0.1, 0.2], sampleRate: 48_000, hostTime: .now)
@@ -155,7 +155,7 @@ struct VoiceCaptureTests {
         // A tap that asks the pipeline something would deadlock if it were called while the pipeline holds its lock.
         let (pipeline, _) = WakeWordPipelineTests.makePipeline()
         let chunks = Protected<UInt64>(0)
-        pipeline.setAudioTap { [unowned pipeline] _, _ in chunks.withLock { $0 = pipeline.statistics().chunksIngested } }
+        pipeline.setAudioTap { [unowned pipeline] _, _, _ in chunks.withLock { $0 = pipeline.statistics().chunksIngested } }
         pipeline.ingest([0.1, 0.2, 0.3], sampleRate: 48_000, hostTime: .now)
         #expect(chunks.get() == 1)
     }
@@ -165,7 +165,7 @@ struct VoiceCaptureTests {
             let (pipeline, _) = WakeWordPipelineTests.makePipeline()
             let engine = RecordingEngine()
             try pipeline.install(engine)
-            if withTap { pipeline.setAudioTap { _, _ in } }
+            if withTap { pipeline.setAudioTap { _, _, _ in } }
             Audio.feed(pipeline, seconds: 1, sampleRate: 48_000)
             return engine.frames.map(\.samples)
         }

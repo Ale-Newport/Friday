@@ -15,10 +15,12 @@ import FridayCore
 /// assistant's own pipeline (transcript, memory, optional spoken reply — `speak`), `voice` plays the audio file at
 /// `file` into the microphone pipeline as if it had been spoken (wake word included) and reports what Friday heard
 /// and answered, `synthesize` writes `command` as speech to the WAV at `output`, `transcript` returns the last
-/// `index` items of the assistant's transcript (voice, chat and control-channel turns).
+/// `index` items of the assistant's transcript (voice, chat and control-channel turns), `conversation` plays the
+/// steps of the JSON script at `file` into the microphone one after another, each when Friday reaches the phase it
+/// names (full-duplex tests: talking while Friday works or speaks), and reports a timeline.
 public struct IPCRequest: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable {
-        case command, tool, resolve, tools, status, ping, assistant, voice, synthesize, transcript
+        case command, tool, resolve, tools, status, ping, assistant, voice, synthesize, transcript, conversation
     }
 
     public var id: String?
@@ -37,7 +39,7 @@ public struct IPCRequest: Codable, Sendable, Equatable {
     public var token: String?
     public var decision: String?
     public var index: Int?
-    /// Audio file to inject (`type == voice`).
+    /// Audio file to inject (`type == voice`); the conversation script (`type == conversation`).
     public var file: String?
     /// Output file (`type == synthesize`).
     public var output: String?

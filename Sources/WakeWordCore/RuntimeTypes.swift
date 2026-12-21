@@ -16,7 +16,7 @@ public struct RuntimeSettings: Equatable, Sendable {
     public var debounceWindow: Double
     /// Seconds of audio after a session ends during which detections are ignored.
     public var postSessionHoldoff: Double
-    /// A session still running after this long is cancelled and detection resumes.
+    /// A session with no activity (no phase change) for this long is cancelled and detection resumes.
     public var maxSessionDuration: Double
     public var sessionAudioPolicy: SessionAudioPolicy
     public var developerMode: Bool

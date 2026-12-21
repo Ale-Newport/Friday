@@ -17,6 +17,7 @@ import PorcupineBackend
 import NeuralWakeWordBackend
 import SherpaOnnxBackend
 import SherpaOnnxSpeech
+import SmartTurnBackend
 import WakeWordCore
 import WakeWordKit
 
@@ -39,6 +40,8 @@ final class AppComposition {
     let capture: any AudioCaptureSource
     /// The microphone wrapper that lets `fridayctl --voice` play recordings into the pipeline (nil in synthetic mode).
     let injectable: InjectableCaptureSource?
+    /// The plain microphone, or macOS voice processing during conversations (nil in synthetic mode).
+    let switchableMicrophone: SwitchableCaptureSource?
     let devices: any AudioDeviceProviding
     let permission: any MicrophonePermissionProviding
     let loginItem: any LoginItemManaging
@@ -113,11 +116,14 @@ final class AppComposition {
             synthetic.setSignal(.whiteNoise(amplitude: 0.002))
             capture = SyntheticRealTimeSource(synthetic)
             injectable = nil
+            switchableMicrophone = nil
             permission = AlwaysAuthorizedPermission()
         } else {
-            let microphone = InjectableCaptureSource(wrapping: AVAudioEngineCaptureSource())
+            let switchable = SwitchableCaptureSource(wrapping: AVAudioEngineCaptureSource())
+            let microphone = InjectableCaptureSource(wrapping: switchable)
             capture = microphone
             injectable = microphone
+            switchableMicrophone = switchable
             permission = SystemMicrophonePermission()
         }
         devices = CoreAudioDeviceCatalog()
@@ -172,9 +178,16 @@ final class AppComposition {
         // The stop-command watcher (next to the main listener) uses the energy detector: Silero does not report a lone
         // short word ("¡para!") as speech at all, and the watcher's false alarms cost only a recognition that finds no
         // stop word.
+        // The end-of-turn model sits next to the other speech models and runs on the ONNX Runtime that ships with them.
+        let turnDetector = SmartTurnDetector(
+            runtime: speechResources.libraryURL.deletingLastPathComponent().appendingPathComponent("libonnxruntime.dylib"),
+            model: speechResources.sileroModelURL.deletingLastPathComponent()
+                .appendingPathComponent(SmartTurnDetector.modelDirectoryName, isDirectory: true)
+                .appendingPathComponent(SmartTurnDetector.modelFileName))
         listener = VoiceListener(
             recorder: recorder, recognizers: [AppleSpeechRecognizer()],
             detector: { detectors.detector(minimumSilence: Float(settingsStore.voiceSettings.endpointSilenceSeconds)) },
+            turnDetector: turnDetector,
             settings: { settingsStore.voiceSettings })
 
         vocabulary = RecognitionVocabulary(engine: engine, integrations: all)
@@ -222,7 +235,7 @@ final class AppComposition {
                 permission: permission, systemEvents: WorkspaceSystemEvents(), network: NWPathNetworkMonitor(),
                 assistant: AssistantActivationBridge(assistant: assistant)))
         let recorder = self.recorder
-        wakeRuntime.setAudioTap { samples, rate in recorder.tap(samples, sampleRate: rate) }
+        wakeRuntime.setAudioTap { samples, rate, hostTime in recorder.tap(samples, sampleRate: rate, hostTime: hostTime) }
 
         // Control channel (fridayctl): engine requests plus the assistant-level ones.
         ipc = IPCController(
@@ -263,6 +276,9 @@ final class AppComposition {
         Task.detached(priority: .utility) { [output, listener] in
             await output.warmUp()
             await listener.warmUp()
+        }
+        if let switchableMicrophone {
+            await assistant.setEchoCanceller(VoiceProcessingEchoCanceller(capture: switchableMicrophone, player: output.player))
         }
         let vocabulary = self.vocabulary
         await installVocabularyProvider { await vocabulary.current() }

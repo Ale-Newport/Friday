@@ -73,6 +73,8 @@ targets:
       - package: FridayKit
         product: SherpaOnnxSpeech
       - package: FridayKit
+        product: SmartTurnBackend
+      - package: FridayKit
         product: FridayMemory
       - package: FridayKit
         product: FridayComputer

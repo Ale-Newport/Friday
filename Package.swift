@@ -50,6 +50,7 @@ let package = Package(
         .library(name: "FridayIntelligence", targets: ["FridayIntelligence"]),
         .library(name: "FridaySpeech", targets: ["FridaySpeech"]),
         .library(name: "SherpaOnnxSpeech", targets: ["SherpaOnnxSpeech"]),
+        .library(name: "SmartTurnBackend", targets: ["SmartTurnBackend"]),
         .library(name: "FridayMemory", targets: ["FridayMemory"]),
         .library(name: "FridayComputer", targets: ["FridayComputer"]),
         .library(name: "FridayBrowser", targets: ["FridayBrowser"]),
@@ -88,6 +89,8 @@ let package = Package(
         // sherpa-onnx engines for speech: Kokoro text-to-speech and Silero voice activity. The only module besides the
         // wake-word backend that may import CSherpaOnnx (ArchitectureTests know about it).
         .target(name: "SherpaOnnxSpeech", dependencies: ["FridaySpeech", "FridayCore", "CSherpaOnnx"]),
+        // Smart Turn: the end-of-turn model, on the ONNX Runtime the neural wake word also loads (COnnxRuntime).
+        .target(name: "SmartTurnBackend", dependencies: ["FridaySpeech", "FridayCore", "COnnxRuntime"]),
         .target(name: "FridayMemory", dependencies: ["FridayCore"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "FridayComputer", dependencies: ["FridayCore"]),
         .target(name: "FridaySidecar", dependencies: ["FridayCore"]),
@@ -118,6 +121,7 @@ let package = Package(
         .testTarget(name: "FridayIntelligenceTests", dependencies: ["FridayIntelligence", "FridayCore"]),
         .testTarget(name: "FridaySpeechTests", dependencies: ["FridaySpeech", "FridayCore"], exclude: ["Fixtures"]),
         .testTarget(name: "SherpaOnnxSpeechTests", dependencies: ["SherpaOnnxSpeech", "FridaySpeech", "FridayCore"]),
+        .testTarget(name: "SmartTurnBackendTests", dependencies: ["SmartTurnBackend", "FridaySpeech"], exclude: ["Fixtures"]),
         .testTarget(name: "FridayMemoryTests", dependencies: ["FridayMemory", "FridayCore"]),
         .testTarget(name: "FridayComputerTests", dependencies: ["FridayComputer", "FridayCore"]),
         .testTarget(name: "FridayBrowserTests", dependencies: ["FridayBrowser", "FridaySidecar", "FridayCore"]),

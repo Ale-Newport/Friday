@@ -51,7 +51,8 @@ public final class WakeWordPipeline: @unchecked Sendable {
     }
 
     /// Receives a copy of every microphone buffer, before any processing: the samples (valid only for the call) and their sample rate.
-    public typealias AudioTap = @Sendable (_ samples: UnsafeBufferPointer<Float>, _ sampleRate: Double) -> Void
+    /// `hostTime` is the capture time of the buffer's first sample (the same time the engine's detections are measured in).
+    public typealias AudioTap = @Sendable (_ samples: UnsafeBufferPointer<Float>, _ sampleRate: Double, _ hostTime: HostTime) -> Void
 
     private let lock = UnfairLock()
     private let sink: @Sendable (Event) -> Void
@@ -197,7 +198,7 @@ public final class WakeWordPipeline: @unchecked Sendable {
             ingestLocked(samples, sampleRate: sampleRate, hostTime: hostTime, outgoing: &outgoing)
         }
         for event in outgoing { sink(event) }
-        currentTap?(samples, sampleRate)
+        currentTap?(samples, sampleRate, hostTime)
     }
 
     public func ingest(_ samples: [Float], sampleRate: Double, hostTime: HostTime) {

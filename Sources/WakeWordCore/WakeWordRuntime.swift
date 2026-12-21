@@ -44,7 +44,8 @@ public actor WakeWordRuntime {
     private struct ActiveSession {
         let info: ActivationSessionInfo
         let handlerTask: Task<Void, Never>
-        let timeoutTask: Task<Void, Never>
+        let activation: ActivationSession
+        var timeoutTask: Task<Void, Never>
     }
 
     private struct AccuracyMode {
@@ -517,13 +518,28 @@ public actor WakeWordRuntime {
         }
     }
 
+    /// Ends a session that has shown no activity for `maxSessionDuration`: a stuck assistant is cancelled, while a
+    /// conversation that keeps going (every phase change is activity) is not cut off after a fixed time.
+    private func sessionTimeout(_ activation: ActivationSession) -> Task<Void, Never> {
+        let clock = dependencies.clock, limit = settings.maxSessionDuration
+        return Task {
+            do { try await clock.sleep(for: .seconds(limit)) } catch { return }
+            activation.finish(.timedOut)
+        }
+    }
+
     private func handleSession(_ command: ActivationSession.Command) {
         switch command {
         case .beginCommand(let id):
             guard session?.info.id == id else { return }
             send(.commandSessionBegan(id: id))
         case .setPhase(let id, let phase):
-            guard session?.info.id == id else { return }
+            guard var current = session, current.info.id == id else { return }
+            if phase != assistantPhase {
+                current.timeoutTask.cancel()
+                current.timeoutTask = sessionTimeout(current.activation)
+                session = current
+            }
             assistantPhase = phase
             publish()
         case .finish(let id, let outcome):
@@ -778,12 +794,7 @@ public actor WakeWordRuntime {
             await assistant.onWakeWordDetected(wake, session: activation)
             activation.finish(.completed)  // returning from the handler ends the session
         }
-        let clock = dependencies.clock, limit = settings.maxSessionDuration
-        let timeoutTask = Task {
-            do { try await clock.sleep(for: .seconds(limit)) } catch { return }
-            activation.finish(.timedOut)
-        }
-        session = ActiveSession(info: info, handlerTask: handlerTask, timeoutTask: timeoutTask)
+        session = ActiveSession(info: info, handlerTask: handlerTask, activation: activation, timeoutTask: sessionTimeout(activation))
         assistantPhase = nil
 
         if settings.sessionAudioPolicy == .releaseMicrophone {

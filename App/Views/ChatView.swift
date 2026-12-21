@@ -77,6 +77,7 @@ struct ChatView: View {
         case .thinking: return model.t("Thinking…", "Pensando…")
         case .acting(let step): return step
         case .speaking: return model.t("Speaking…", "Hablando…")
+        case .interrupted(let partial): return partial.isEmpty ? model.t("Paused — listening…", "En pausa — te escucho…") : partial
         case .waiting(let q): return q
         case .error(let e): return e
         }

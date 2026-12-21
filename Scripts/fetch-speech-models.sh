@@ -1,13 +1,13 @@
 #!/bin/bash
-# Fetches the pinned, checksum-verified speech models — Kokoro multi-lang v1.0 (text-to-speech) and Silero VAD (voice
-# activity) — into Vendor/Speech. Idempotent: re-running with valid files is a no-op.
+# Fetches the pinned, checksum-verified speech models — Kokoro multi-lang v1.0 and Piper (text-to-speech), Smart Turn
+# (end of turn) and Silero VAD (voice activity) — into Vendor/Speech. Idempotent: re-running with valid files is a no-op.
 #
 #   Scripts/fetch-speech-models.sh                # fetch (if needed) and verify
 #   Scripts/fetch-speech-models.sh --force        # re-download everything
 #   Scripts/fetch-speech-models.sh --cache DIR    # take a download from DIR/<file name> instead of the network when its
 #                                                 # checksum matches (anything else there is ignored and downloaded)
 #
-# Downloads only from github.com/k2-fsa/sherpa-onnx releases, verifies every download against Vendor/Speech/speech.lock
+# Downloads only from github.com/k2-fsa/sherpa-onnx releases and one pinned Hugging Face commit, verifies every download against Vendor/Speech/speech.lock
 # BEFORE extracting it (into a fresh temporary directory), and installs nothing on a mismatch. Every installed file is then
 # recorded with its own SHA-256 (.installed.sha256), and a re-run re-checks them, so an interrupted or damaged install is
 # repaired rather than trusted. The library these models run on comes from Scripts/fetch-sherpa.sh. Nothing here needs an
@@ -116,6 +116,6 @@ fi
 printf '  %s files, %s\n' "$(wc -l < "$MANIFEST" | tr -d ' ')" "$(du -sh "$VENDOR" | awk '{print $1}')"
 cat <<'EOT'
 
-The models are free to use (Kokoro: Apache-2.0, its espeak-ng data: GPL-3.0-or-later, Silero VAD: MIT). There is no key,
+The models are free to use (Kokoro: Apache-2.0, its espeak-ng data: GPL-3.0-or-later, Silero VAD: MIT, Smart Turn: BSD-2-Clause). There is no key,
 account or network access involved at run time.
 EOT

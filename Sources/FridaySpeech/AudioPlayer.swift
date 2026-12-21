@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import WakeWordKit
 import os
 
 /// Plays synthesised speech chunks as they arrive, with immediate cancellation (barge-in, "stop").
@@ -17,8 +18,16 @@ public actor SpeechPlayer {
     /// decides playback has stalled.
     public static let stallGrace: Duration = .seconds(3)
 
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let ownEngine = AVAudioEngine()
+    private let ownPlayer = AVAudioPlayerNode()
+    /// With echo cancellation on, speech is played by the duplex engine (it is the echo canceller's reference); the
+    /// route is chosen when an utterance starts and kept until it ends.
+    private var duplex: DuplexVoiceEngine?
+    private var routed: (engine: AVAudioEngine, player: AVAudioPlayerNode)?
+    private var engine: AVAudioEngine { routed?.engine ?? ownEngine }
+    private var player: AVAudioPlayerNode { routed?.player ?? ownPlayer }
+    /// Converts each chunk to the duplex engine's fixed format (its graph never changes while it runs).
+    private var routedResampler: StreamingResampler?
     private var attachedRate: Double = 0
     /// Bumped by `stop()` and by a failed recovery: `play()` calls and completion callbacks from an older
     /// generation are void.
@@ -50,7 +59,37 @@ public actor SpeechPlayer {
     public var onStateChange: (@Sendable (Bool) -> Void)?
 
     public init() {
-        engine.attach(player)
+        ownEngine.attach(ownPlayer)
+    }
+
+    /// Plays the next utterances through `duplex` while it runs (nil: Friday's own output engine).
+    public func setDuplexOutput(_ duplex: DuplexVoiceEngine?) {
+        self.duplex = duplex
+    }
+
+    /// Whether the utterance playing now goes through the echo-cancelling engine.
+    public var isRoutedThroughEchoCanceller: Bool { routed != nil }
+
+    /// Paused by a barge-in: the scheduled audio waits where it stopped, so a backchannel ("sí", "vale") can let the
+    /// reply continue mid-word instead of starting over.
+    public private(set) var isPaused = false
+
+    /// Silences the utterance at once without discarding it (≈ one output buffer of latency).
+    public func pause() {
+        guard isPlaying, !isPaused else { return }
+        isPaused = true
+        watchdog?.cancel()
+        watchdog = nil
+        player.pause()
+    }
+
+    /// Continues a paused utterance from where it stopped.
+    public func resume() {
+        guard isPaused else { return }
+        isPaused = false
+        guard isPlaying else { return }
+        player.play()
+        if finishedScheduling, completed < scheduled { armWatchdog(generation: generation) }
     }
 
     /// The engine posts `AVAudioEngineConfigurationChange` when the output hardware changed and it stopped itself.
@@ -58,7 +97,7 @@ public actor SpeechPlayer {
     /// only restarted. Registered on first use rather than in `init`, where `self` may not be captured.
     private func observeConfigurationChanges() {
         guard configurationObserver == nil else { return }
-        configurationObserver = NotificationObserver(name: .AVAudioEngineConfigurationChange, object: engine) { [weak self] in
+        configurationObserver = NotificationObserver(name: .AVAudioEngineConfigurationChange, object: ownEngine) { [weak self] in
             Task { await self?.engineConfigurationChanged() }
         }
     }
@@ -66,6 +105,11 @@ public actor SpeechPlayer {
     private func prepare(sampleRate: Double) throws {
         idleStop?.cancel()
         idleStop = nil
+        if let routed {
+            // The duplex engine owns its graph and restarts itself; it only has to be running.
+            guard routed.engine.isRunning else { throw DuplexVoiceEngine.StartError.engineFailed("the echo-cancelling engine is not running") }
+            return
+        }
         observeConfigurationChanges()
         if engine.isRunning, attachedRate == sampleRate { return }
         if engine.isRunning { engine.stop() }
@@ -87,6 +131,9 @@ public actor SpeechPlayer {
         completed = 0
         pending.removeAll()
         finishedScheduling = false
+        isPaused = false
+        routed = duplex?.output
+        routedResampler = nil
         isPlaying = true
         onStateChange?(true)
         defer {
@@ -107,7 +154,7 @@ public actor SpeechPlayer {
                     player.play()
                     started = true
                 }
-                guard let buffer = Self.buffer(for: chunk) else { continue }
+                guard let buffer = convertedBuffer(for: chunk) else { continue }
                 scheduled += 1
                 schedule(buffer, generation: myGeneration)
             }
@@ -121,6 +168,20 @@ public actor SpeechPlayer {
         armWatchdog(generation: myGeneration)
         await withCheckedContinuation { waiters.append($0) }
         return generation == myGeneration
+    }
+
+    /// The chunk as a buffer in the format of the current route: as it is for Friday's own engine (which connects at
+    /// the utterance's rate), resampled to 48 kHz for the duplex engine.
+    private func convertedBuffer(for chunk: AudioChunk) -> AVAudioPCMBuffer? {
+        guard routed != nil, Double(chunk.sampleRate) != DuplexVoiceEngine.outputSampleRate else { return Self.buffer(for: chunk) }
+        if routedResampler == nil || routedResampler?.inputRate != Double(chunk.sampleRate) {
+            routedResampler = StreamingResampler(inputRate: Double(chunk.sampleRate), outputRate: DuplexVoiceEngine.outputSampleRate)
+        }
+        var converted: [Float] = []
+        converted.reserveCapacity(Int(Double(chunk.samples.count) * DuplexVoiceEngine.outputSampleRate / Double(chunk.sampleRate)) + 64)
+        routedResampler?.process(chunk.samples, appendingTo: &converted)
+        guard !converted.isEmpty else { return nil }
+        return Self.buffer(for: AudioChunk(samples: converted, sampleRate: Int(DuplexVoiceEngine.outputSampleRate)))
     }
 
     static func buffer(for chunk: AudioChunk) -> AVAudioPCMBuffer? {
@@ -173,7 +234,8 @@ public actor SpeechPlayer {
     private func playbackStalled(generation: Int) {
         guard generation == self.generation, !waiters.isEmpty else { return }
         Self.logger.error("audio playback stalled (no completion within \(Self.stallGrace) of the end of the audio); giving the utterance up")
-        if engine.isRunning { engine.stop() }
+        // Never the duplex engine: it also carries the microphone.
+        if routed == nil, ownEngine.isRunning { ownEngine.stop() }
         attachedRate = 0
         fail()
     }
@@ -198,6 +260,13 @@ public actor SpeechPlayer {
         player.stop()
         pending.removeAll()
         attachedRate = 0
+        if let current = routed, !current.engine.isRunning {
+            // The echo-cancelling engine went away under the utterance: finish it on Friday's own output. The buffers
+            // are 48 kHz already; the own engine connects at that rate.
+            Self.logger.notice("echo-cancelling engine stopped during an utterance; continuing on the normal output")
+            routed = nil
+            utteranceRate = DuplexVoiceEngine.outputSampleRate
+        }
         do {
             try prepare(sampleRate: utteranceRate)
             player.volume = volume
@@ -244,8 +313,8 @@ public actor SpeechPlayer {
     }
 
     private func stopIfIdle(since generation: Int) {
-        guard !isPlaying, engine.isRunning else { return }
-        engine.stop()
+        guard !isPlaying, ownEngine.isRunning else { return }
+        ownEngine.stop()
         attachedRate = 0
         Self.logger.debug("output engine stopped after \(Self.idleShutdown) without speech")
     }
@@ -259,13 +328,15 @@ public actor SpeechPlayer {
         player.stop()
         pending.removeAll()
         isPlaying = false
+        isPaused = false
+        routed = nil
         resumeWaiters()
         onStateChange?(false)
     }
 
     public func shutdown() {
         stop()
-        engine.stop()
+        ownEngine.stop()
         attachedRate = 0
     }
 

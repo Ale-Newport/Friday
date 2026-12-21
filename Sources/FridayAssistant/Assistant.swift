@@ -29,7 +29,16 @@ public actor Assistant {
     /// Commands in flight, by command id. They run one at a time (`queueTail`); a newer command of the same
     /// session supersedes the running one, a command of another session (scheduler, chat while a voice command
     /// runs) waits its turn.
-    private struct RunningCommand { let session: String; let task: Task<EngineResponse, Never> }
+    private struct RunningCommand {
+        let session: String
+        let task: Task<EngineResponse, Never>
+        var text = ""
+        var startedAt = Date()
+        var itemID: UUID?
+        /// A web task (or anything planned with the web agent): new requests run next to it (full duplex).
+        var isLong = false
+        var step: String?
+    }
     private var running: [UUID: RunningCommand] = [:]
     private var queueTail: Task<Void, Never>?
     private var activeSession: ActivationSession?
@@ -51,6 +60,27 @@ public actor Assistant {
     private var turnFirstAudioAt: Double?
 
     public func setInterruptionEngine(_ engine: (any WakeWordEngine)?) { interruptionEngine = engine }
+
+    /// Removes Friday's voice from the microphone during conversations (set by the composition root; nil: none).
+    private var echoCanceller: (any EchoCanceller)?
+    private var echoCancellationStart: Task<EchoCancellationState, Never>?
+    public func setEchoCanceller(_ canceller: (any EchoCanceller)?) { echoCanceller = canceller }
+
+    /// Starts echo cancellation for the conversation, in the background: the switch takes about 0.4 s, which the
+    /// person spends waiting for the reply anyway.
+    private func beginEchoCancellation() {
+        guard let echoCanceller, settings().echoCancellation, echoCancellationStart == nil else { return }
+        echoCancellationStart = Task.detached(priority: .userInitiated) { await echoCanceller.begin() }
+    }
+
+    private func endEchoCancellation() {
+        guard let echoCanceller, let start = echoCancellationStart else { return }
+        echoCancellationStart = nil
+        Task.detached(priority: .utility) {
+            _ = await start.value
+            await echoCanceller.end()
+        }
+    }
 
     /// Where activations are kept when the user allows it (`VoiceSettings.keepActivationSamples`).
     private var activationSamples: ActivationSamples?
@@ -121,6 +151,7 @@ public actor Assistant {
 
     private func setPhase(_ phase: AssistantPhase) {
         publish { $0.phase = phase }
+        if case .speaking = phase { lastTalkAt = Date() }
         if let session = activeSession {
             switch phase {
             case .listening: session.setPhase(.listening)
@@ -136,8 +167,13 @@ public actor Assistant {
     /// stays until the next interaction replaces it, so the HUD can show it before hiding.
     private func settle() {
         guard running.isEmpty else { return }
-        if case .error = snapshot.phase { return }
-        setPhase(.idle)
+        switch snapshot.phase {
+        case .error: return
+        case .listening, .interrupted:
+            // A conversation listening for its next turn (a command finished in the background) stays so.
+            if !snapshot.inVoiceSession { setPhase(.idle) }
+        default: setPhase(.idle)
+        }
     }
 
     private func append(_ item: TranscriptItem) { publish { $0.transcript.append(item) } }
@@ -192,7 +228,7 @@ public actor Assistant {
             return response
         }
         queueTail = Task { _ = await task.value }
-        running[commandID] = RunningCommand(session: session, task: task)
+        running[commandID] = RunningCommand(session: session, task: task, text: title, itemID: itemID)
         let response = await task.value
         running[commandID] = nil
         publish { snapshot in
@@ -219,15 +255,20 @@ public actor Assistant {
     /// Commands run one after another. A new command from the same session cancels the one in flight (the user
     /// corrected themselves); one from another session waits, so a scheduled command or a typed message never
     /// aborts a voice command that is being executed.
-    private func run(_ request: CommandRequest, voiceLatency: LatencyReport? = nil) async -> EngineResponse {
+    ///
+    /// Full duplex, a voice request can instead run `alongside` what is in flight (a question while a web search
+    /// works): it neither cancels nor waits for the other commands.
+    private func run(_ request: CommandRequest, voiceLatency: LatencyReport? = nil, alongside: Bool = false, long: Bool = false) async -> EngineResponse {
         let itemID = UUID()
         append(TranscriptItem(id: itemID, role: .assistant, text: "", source: request.source.rawValue, isStreaming: true))
         if request.source == .voice, voiceReply != nil, voiceReply?.itemID == nil { voiceReply?.itemID = itemID }
-        for command in running.values where command.session == request.session { command.task.cancel() }
+        if !alongside {
+            for command in running.values where command.session == request.session { command.task.cancel() }
+        }
         let engine = engine
         let registry = registry
         let me = self
-        let previous = queueTail
+        let previous = alongside ? nil : queueTail
         let commandID = UUID()
         let task = Task<EngineResponse, Never> {
             _ = await previous?.value
@@ -248,8 +289,8 @@ public actor Assistant {
             await consumed
             return response
         }
-        queueTail = Task { _ = await task.value }
-        running[commandID] = RunningCommand(session: request.session, task: task)
+        if !alongside { queueTail = Task { _ = await task.value } }
+        running[commandID] = RunningCommand(session: request.session, task: task, text: request.text, itemID: itemID, isLong: long)
         let response = await task.value
         running[commandID] = nil
         await onTurn?(request.text, response.message, response.language)
@@ -298,6 +339,10 @@ public actor Assistant {
             let titles = steps.map { registry.descriptor(for: $0.tool)?.title ?? $0.tool.rawValue }
             publish { $0.currentSteps = titles }
             if let first = titles.first { setPhase(.acting(first)) }
+            if let id = running.first(where: { $0.value.itemID == itemID })?.key {
+                if steps.contains(where: { $0.tool.rawValue.hasPrefix("web.") }) { running[id]?.isLong = true }
+                running[id]?.step = titles.first
+            }
         case .stepStarted(_, let callID):
             _ = callID
         case .stepFinished(_, let result):
@@ -466,6 +511,8 @@ public actor Assistant {
         /// Listen again, from `from` (nil: from now). `required` is true when a spoken answer is awaited or the
         /// user just interrupted Friday, so it applies even with conversation mode off.
         case listenAgain(from: Int?, required: Bool)
+        /// Full duplex: the next turn was already heard (said over Friday's reply) and is handled without listening.
+        case handle(UtteranceCapture)
     }
 
     public func handleActivation(_ event: WakeWordEvent, session: ActivationSession) async {
@@ -504,7 +551,7 @@ public actor Assistant {
         let clock = ContinuousClock()
         let settings = settings()
         publish { $0.inVoiceSession = true }
-        defer { settle(); publish { $0.inConversation = false; $0.inVoiceSession = false } }
+        defer { publish { $0.inConversation = false; $0.inVoiceSession = false }; settle(); endEchoCancellation() }
         var latency = LatencyReport()
         // A detector that reports a confident score needs no second opinion: the recognition of the audio around the
         // keyword (0.3–0.6 s) is spent only on the detections it is unsure of (or on engines that report no score).
@@ -540,26 +587,51 @@ public actor Assistant {
         }
         var waitForSpeech = settings.noSpeechTimeoutSeconds
         var reprompted = false
+        var quietWhileWorking = 0.0
         /// While a follow-up window is open (conversation mode, nothing asked): when it closes. Speech in the room that
         /// is not addressed to Friday is ignored and does not extend it, so a conversation nearby never keeps the
         /// session — and the wake word — busy.
         var followUpDeadline: ContinuousClock.Instant?
         latency.wakeToListenMs = milliseconds(activatedAt.duration(to: clock.now))
         latency.listeningAt = Date().timeIntervalSince1970
+        /// A turn heard while Friday was speaking (full duplex): handled next, without listening for it again.
+        var heardOver: UtteranceCapture?
         while !Task.isCancelled {
-            setPhase(.listening(partial: ""))
             let me = self
             // A follow-up must begin within its window: continuous talk in the room must not hold the session open.
             let giveUp = followUpDeadline.map { Double(clock.now.duration(to: $0).components.seconds) + 10 }
-            let outcome = await listener.listen(
-                from: startPosition, waitForSpeech: waitForSpeech, giveUpAfter: giveUp,
-                isComplete: { Assistant.isCompleteShortCommand($0) }
-            ) { partial in
-                Task { await me.setPhase(.listening(partial: partial)) }
+            // Results of work that finished while the conversation went on are said between turns.
+            if heardOver == nil, !announcements.isEmpty {
+                switch await speakAnnouncements() {
+                case .heard(let capture)?: heardOver = capture
+                case .stop?: await interrupt(); return
+                default: break
+                }
+                startPosition = listener.recorder.position
+            }
+            let outcome: ListenOutcome
+            if let capture = heardOver {
+                heardOver = nil
+                outcome = .utterance(capture)
+            } else {
+                setPhase(.listening(partial: ""))
+                outcome = await listener.listen(
+                    from: startPosition, waitForSpeech: waitForSpeech, giveUpAfter: giveUp,
+                    isComplete: { Assistant.isCompleteShortCommand($0) }
+                ) { partial in
+                    Task { await me.setPhase(.listening(partial: partial)) }
+                }
             }
             let turn: TurnOutcome
             switch outcome {
             case .silence:
+                // Work still running for this conversation keeps it open (up to two minutes of quiet), so its result
+                // is said when it arrives instead of after the next wake word.
+                if !announcements.isEmpty || (adoptedJobs > 0 && quietWhileWorking < 120) {
+                    quietWhileWorking += settings.conversationTimeoutSeconds
+                    startPosition = listener.recorder.position
+                    continue
+                }
                 // Nothing after the wake word: ask once. In a conversation, silence simply ends it.
                 guard !snapshot.inConversation, !reprompted else { return }
                 reprompted = true
@@ -576,7 +648,11 @@ public actor Assistant {
                 waitForSpeech = min(4, settings.noSpeechTimeoutSeconds)
                 continue
             case .cancelled:
-                return
+                // A result to announce stopped a quiet wait for a follow-up: say it, then listen again.
+                guard announcementPending else { return }
+                announcementPending = false
+                startPosition = listener.recorder.position
+                continue
             case .failed(let reason):
                 // A real recogniser problem (none available, the session could not start): say so, in the user's
                 // language, and end the session.
@@ -600,6 +676,8 @@ public actor Assistant {
                     continue
                 }
                 if let heard = capture.language { language = heard }
+                // From the first reply on, Friday may be talked over: remove its own voice from the microphone.
+                if settings.fullDuplex || settings.bargeInEnabled { beginEchoCancellation() }
                 turn = await process(capture, latency: &latency, clock: clock)
             }
             reprompted = false
@@ -616,6 +694,13 @@ public actor Assistant {
                 // talking near the Mac can trigger a barge-in — except an answer to a question Friday asked (the
                 // filter skips those while `pending` is set).
                 followUpDeadline = clock.now + .seconds(settings.conversationTimeoutSeconds)
+                latency = LatencyReport()
+            case .handle(let capture):
+                guard !Task.isCancelled else { return }
+                publish { $0.inConversation = true }
+                heardOver = capture
+                followUpDeadline = nil
+                waitForSpeech = settings.conversationTimeoutSeconds
                 latency = LatencyReport()
             }
         }
@@ -639,6 +724,40 @@ public actor Assistant {
             publish { $0.inConversation = false }
             return .ended
         }
+        // Full duplex: a turn may be about the work already in flight — how it is going, cancelling one task,
+        // correcting it — or a new request that runs next to a long one.
+        var commandText = capture.text
+        var alongside = false
+        if settings.fullDuplex {
+            let active = activeVoiceTasks()
+            switch ConversationTasks.relation(of: capture.text, to: active) {
+            case .status(let id):
+                if let task = active.first(where: { $0.id == id }) {
+                    append(TranscriptItem(role: .user, text: capture.text, source: "voice"))
+                    return await sayInTurn(ConversationTasks.statusReply(for: task, language: language), language: language)
+                }
+            case .cancel(let id):
+                append(TranscriptItem(role: .user, text: capture.text, source: "voice"))
+                labelSessionSample(.confirmed)
+                return await sayInTurn(await cancelVoiceTask(id, language: language), language: language)
+            case .correction(let id):
+                if let task = active.first(where: { $0.id == id }) {
+                    commandText = ConversationTasks.merged(original: task.text, correction: capture.text, language: language)
+                    let note = await cancelVoiceTask(id, language: language, quietlyIfNothingDone: true)
+                    if !note.isEmpty { append(TranscriptItem(role: .system, text: note, source: "voice")) }
+                    alongside = active.contains { $0.id != id && $0.isLong }
+                    Self.logger.info("turn corrects the running task")
+                }
+            case .independent:
+                alongside = active.contains(where: \.isLong)
+            }
+            // "Busca hoteles en Zúrich; mientras, dime cuánto son 850 francos": the first runs in the background.
+            if let split = ConversationTasks.splitConcurrent(commandText) {
+                startBackgroundVoiceCommand(split.background, language: capture.language)
+                commandText = split.now
+                alongside = true
+            }
+        }
         // "Para", "cállate", "gracias, eso es todo": stop everything and go back to waiting for the wake word, without
         // a word. "Espera": stop, and listen again, also silently.
         switch Self.stopKind(capture.text) {
@@ -658,9 +777,9 @@ public actor Assistant {
         // Pending question? The engine resolves yes/no/option answers itself through the same session.
         append(TranscriptItem(role: .user, text: capture.text, source: "voice"))
         let started = clock.now
-        let request = CommandRequest(text: capture.text, language: capture.language, source: .voice, session: "voice")
+        let request = CommandRequest(text: commandText, language: capture.language, source: .voice, session: "voice")
         turnFirstAudioAt = nil
-        let outcome = await runSpeakingAndWatching(request, latency: latency, language: language, speak: settings.speakResponses)
+        let outcome = await runSpeakingAndWatching(request, latency: latency, language: language, speak: settings.speakResponses, alongside: alongside)
         latency.totalMs = milliseconds(started.duration(to: clock.now))
         let total = latency.totalMs
         let done = Date().timeIntervalSince1970
@@ -682,6 +801,11 @@ public actor Assistant {
         case .interrupted(let position):
             // The words that interrupted Friday are already in the ring buffer: the next capture starts there.
             return .listenAgain(from: position, required: true)
+        case .heard(let capture):
+            return .handle(capture)
+        case .abandoned:
+            // "Espera" and then nothing: the reply is dropped and Friday listens, as after any answer.
+            return .listenAgain(from: nil, required: true)
         case .finished:
             // A spoken question needs a spoken answer: listen again even with conversation mode off.
             return .listenAgain(from: nil, required: snapshot.pending != nil)
@@ -692,13 +816,19 @@ public actor Assistant {
         case finished
         /// Barge-in: the user started talking over the reply at this recorder position.
         case interrupted(Int)
+        /// Full duplex: the user said this over the reply; the reply stopped and it is the next turn.
+        case heard(UtteranceCapture)
+        /// The user asked Friday to wait, then said nothing: the reply was dropped.
+        case abandoned
         /// A stop command was heard while the command ran or the reply was spoken.
         case stopped(String)
     }
 
     private enum TurnEvent: Sendable {
         case response(EngineResponse)
-        case speech(Int?)
+        case speech(BargeIn?)
+        /// Full duplex: the person spoke to Friday while the command worked and nothing was being said.
+        case heardWhileWorking(UtteranceCapture)
         case stopHeard(String)
         case wakeWord(Int)
         case idle
@@ -708,7 +838,7 @@ public actor Assistant {
     ///  * the reply is spoken while the model is still writing it (phrase by phrase, see `VoiceReplyStream`);
     ///  * a stop command ("para", "cállate", "stop") cancels the command and the speech at any moment;
     ///  * a command still working after a few seconds gets a short "un momento", so silence never feels like a hang.
-    private func runSpeakingAndWatching(_ request: CommandRequest, latency: LatencyReport, language: Language, speak: Bool) async -> VoiceTurnResult {
+    private func runSpeakingAndWatching(_ request: CommandRequest, latency: LatencyReport, language: Language, speak: Bool, alongside: Bool = false) async -> VoiceTurnResult {
         let (segments, continuation) = AsyncStream<String>.makeStream()
         let reply = VoiceReplyStream(continuation: continuation, language: language)
         voiceReply = reply
@@ -721,8 +851,12 @@ public actor Assistant {
         let wakeEngine = settings().wakeWordDuringSpeech ? interruptionEngine : nil
         let wakeWord = settings().wakeWord
         let variants = settings().wakeWordVariants
-        return await withTaskGroup(of: TurnEvent.self) { group in
-            group.addTask { .response(await me.run(request, voiceLatency: latency)) }
+        let fullDuplex = settings().fullDuplex
+        // The command runs on its own: when the turn moves on without its answer (the person talked over Friday and
+        // asked something else), it keeps working and its result is announced when it arrives.
+        let job = Task { await me.run(request, voiceLatency: latency, alongside: alongside) }
+        let result = await withTaskGroup(of: TurnEvent.self) { group in
+            group.addTask { await Self.valueUnlessCancelled(of: job).map(TurnEvent.response) ?? .idle }
             if let wakeEngine {
                 group.addTask {
                     // Friday saying the name itself (a reply that contains "Jarvis") must not interrupt it.
@@ -734,9 +868,15 @@ public actor Assistant {
             }
             if watch {
                 group.addTask {
-                    let heard = await listener.watchForCommand(from: watchFrom, language: language) { text in Assistant.stopKind(text) == .stop }
+                    // Full duplex, "olvídalo" / "cancela lo de…" is a cancel by reference, heard by the work listener.
+                    let heard = await listener.watchForCommand(from: watchFrom, language: language) { text in
+                        Assistant.stopKind(text) == .stop && !(fullDuplex && ConversationTasks.isCancelByReference(text))
+                    }
                     return heard.map(TurnEvent.stopHeard) ?? .idle
                 }
+            }
+            if fullDuplex {
+                group.addTask { await me.listenWhileWorking(from: watchFrom).map(TurnEvent.heardWhileWorking) ?? .idle }
             }
             if speak {
                 group.addTask { .speech(await me.speakWithBargeIn(segments: segments, language: language)) }
@@ -770,14 +910,34 @@ public actor Assistant {
                         setPhase(.speaking(response.message))
                         voiceReply?.finish(with: response.message)
                     }
-                case .speech(let interruptedAt):
-                    Self.logger.info("turn: speech ended\(interruptedAt == nil ? "" : " by a barge-in", privacy: .public)")
+                case .speech(let bargeIn):
+                    Self.logger.info("turn: speech ended\(bargeIn == nil ? "" : " by a barge-in", privacy: .public)")
                     spoke = true
-                    if let interruptedAt {
+                    switch bargeIn {
+                    case nil:
+                        break
+                    case .at(let interruptedAt):
                         result = .interrupted(interruptedAt)
                         // The user is talking over Friday: what is still running for this session yields to them.
                         for command in running.values where command.session == "voice" { command.task.cancel() }
+                    case .heard(let capture):
+                        // Full duplex: the reply stopped; the work goes on until the next turn decides about it (a
+                        // new request replaces it, a question about it leaves it running).
+                        voiceReply?.finish(with: nil)
+                        result = .heard(capture)
+                    case .stop(let text):
+                        await interrupt()
+                        voiceReply?.finish(with: nil)
+                        result = .stopped(text)
+                    case .abandoned:
+                        voiceReply?.finish(with: nil)
+                        result = .abandoned
                     }
+                case .heardWhileWorking(let capture):
+                    Self.logger.info("turn: the person spoke while the command worked")
+                    voiceReply?.finish(with: nil)
+                    await output.stop()
+                    result = .heard(capture)
                 case .stopHeard(let text):
                     Self.logger.info("turn: stop command heard")
                     await interrupt()
@@ -797,18 +957,212 @@ public actor Assistant {
                 }
                 if case .stopped = result { break }
                 if case .interrupted = result { break }
+                if case .heard = result { break }
+                if case .abandoned = result { break }
                 if responded, spoke { break }
             }
             group.cancelAll()
+            if !responded { adopt(job) }
             if case .finished = result, let unspoken {
                 setPhase(.speaking(unspoken.text))
-                if let at = await speakWithBargeIn(text: unspoken.text, language: unspoken.language) { result = .interrupted(at) }
+                switch await speakWithBargeIn(text: unspoken.text, language: unspoken.language) {
+                case nil: break
+                case .at(let at): result = .interrupted(at)
+                case .heard(let capture): result = .heard(capture)
+                case .stop(let text): await interrupt(); result = .stopped(text)
+                case .abandoned: result = .abandoned
+                }
             }
             return result
         }
+        return result
     }
 
-    private func speakWithBargeIn(text: String, language: Language) async -> Int? {
+    // MARK: Full duplex: work that outlives its turn
+
+    /// Results of voice commands that finished after their turn had moved on, spoken between turns.
+    private var announcements: [EngineResponse] = []
+    /// A quiet follow-up wait was cancelled so that an announcement could be made.
+    private var announcementPending = false
+
+    /// The voice commands in flight, oldest first, as the conversation rules see them.
+    private func activeVoiceTasks() -> [ConversationTasks.Active] {
+        let now = Date()
+        return running.filter { $0.value.session == "voice" && !$0.value.task.isCancelled }
+            .map { ConversationTasks.Active(id: $0.key, text: $0.value.text, startedAt: $0.value.startedAt,
+                                            isLong: $0.value.isLong || now.timeIntervalSince($0.value.startedAt) > 4, step: $0.value.step) }
+            .sorted { $0.startedAt < $1.startedAt }
+    }
+
+    /// Waits for `task` unless the waiting task is cancelled (the task itself goes on).
+    static func valueUnlessCancelled<T: Sendable>(of task: Task<T, Never>) async -> T? {
+        let gate = ResumeOnce<T?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                gate.install(continuation)
+                Task { gate.resume(await task.value) }
+            }
+        } onCancel: {
+            gate.resume(nil)
+        }
+    }
+
+    /// Full duplex: listens while a command works and Friday is silent, so the person can ask how it is going, correct
+    /// it or ask something else without the wake word. While Friday speaks the barge-in detector has the microphone;
+    /// Friday's own echo, backchannels and talk not meant for it are let through.
+    private func listenWhileWorking(from start: Int) async -> UtteranceCapture? {
+        // Quick commands answer before this matters; waiting also keeps the microphone free for the reply's own
+        // barge-in detector, and recognition is not doubled for every short command.
+        let began = Date()
+        try? await Task.sleep(for: .seconds(1.2))
+        var position = (lastTalkAt ?? .distantPast) > began ? listener.recorder.position : start
+        let me = self
+        while !Task.isCancelled {
+            guard isWorking else {
+                try? await Task.sleep(for: .milliseconds(100))
+                position = listener.recorder.position
+                continue
+            }
+            let listenStarted = Date()
+            let phaseBefore = snapshot.phase
+            let outcome = await listener.listen(
+                from: position, waitForSpeech: 4, giveUpAfter: 30, isComplete: { Assistant.isCompleteShortCommand($0) }
+            ) { partial in
+                Task { await me.showPartialWhileWorking(partial) }
+            }
+            if Task.isCancelled { return nil }
+            position = listener.recorder.position
+            if case .listening = snapshot.phase { setPhase(phaseBefore) }
+            switch outcome {
+            case .utterance(let capture):
+                // Friday started talking during this capture: it may be its own voice; the barge-in path decides.
+                if let talked = lastTalkAt, talked >= listenStarted { continue }
+                let settings = settings()
+                switch Self.overlapIntent(capture.text, spoken: lastSpokenReply, wakeWord: settings.wakeWord, variants: settings.wakeWordVariants) {
+                case .turn, .stop, .hold:
+                    return capture
+                case .backchannel, .resume, .echo, .notForFriday:
+                    continue
+                }
+            case .silence, .unintelligible, .cancelled:
+                // Silence: listen on. Cancelled: another listen took the microphone; wait for it.
+                try? await Task.sleep(for: .milliseconds(50))
+                continue
+            case .failed:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Thinking or running a step, with nothing being said or asked: the person may talk to Friday about it.
+    private var isWorking: Bool {
+        switch snapshot.phase {
+        case .thinking, .acting: return snapshot.pending == nil
+        case .listening(let partial): return !partial.isEmpty
+        default: return false
+        }
+    }
+
+    /// When Friday last started (or resumed) talking: a capture that overlaps it may contain its own voice.
+    private var lastTalkAt: Date?
+
+    private func showPartialWhileWorking(_ partial: String) {
+        guard !partial.isEmpty, isWorking else { return }
+        setPhase(.listening(partial: partial))
+    }
+
+    /// Keeps track of a command whose turn ended without its answer, and announces the answer when it comes.
+    private func adopt(_ job: Task<EngineResponse, Never>) {
+        let me = self
+        adoptedJobs += 1
+        Task { await me.announce(await job.value) }
+    }
+
+    /// Voice commands whose turn moved on, still running.
+    private var adoptedJobs = 0
+
+    private func announce(_ response: EngineResponse) async {
+        adoptedJobs -= 1
+        guard response.status != .cancelled, !response.message.isEmpty, settings().speakResponses else { return }
+        if snapshot.inVoiceSession {
+            announcements.append(response)
+            // A session waiting quietly for a follow-up says it at once; one where the person is talking, after.
+            let quiet: Bool
+            switch snapshot.phase {
+            case .listening(let partial): quiet = partial.isEmpty
+            case .idle: quiet = true
+            default: quiet = false
+            }
+            if quiet {
+                announcementPending = true
+                await listener.cancel()
+            }
+        } else {
+            setPhase(.speaking(response.message))
+            lastSpokenReply = response.message
+            await output.speak(response.message, language: response.language)
+            settle()
+        }
+    }
+
+    /// Speaks the waiting announcements (they can be talked over like any reply).
+    private func speakAnnouncements() async -> BargeIn? {
+        while !announcements.isEmpty {
+            let next = announcements.removeFirst()
+            setPhase(.speaking(next.message))
+            lastSpokenReply = next.message
+            if let bargeIn = await speakWithBargeIn(text: next.message, language: next.language) { return bargeIn }
+        }
+        return nil
+    }
+
+    /// Runs the first of two requests said in one breath in the background; its answer is announced.
+    private func startBackgroundVoiceCommand(_ text: String, language: Language?) {
+        append(TranscriptItem(role: .user, text: text, source: "voice"))
+        let request = CommandRequest(text: text, language: language, source: .voice, session: "voice")
+        let me = self
+        adopt(Task { await me.run(request, alongside: true, long: true) })
+    }
+
+    /// Cancels one voice command and says what that means: nothing, or which steps had already happened (those are
+    /// not undone, and Friday does not pretend they are).
+    private func cancelVoiceTask(_ id: UUID, language: Language, quietlyIfNothingDone: Bool = false) async -> String {
+        guard let command = running[id] else {
+            return quietlyIfNothingDone ? "" : language.pick("That had already finished.", "Eso ya había terminado.")
+        }
+        command.task.cancel()
+        let response = await withTaskGroup(of: EngineResponse?.self) { group in
+            group.addTask { await Self.valueUnlessCancelled(of: command.task) }
+            group.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        let done = (response?.results ?? []).filter { $0.success && registry.descriptor(for: $0.tool)?.safety != .readOnly }
+        guard !done.isEmpty else {
+            return quietlyIfNothingDone ? "" : language.pick("OK, I've dropped it.", "Vale, lo dejo.")
+        }
+        let titles = done.map { registry.descriptor(for: $0.tool)?.title ?? $0.tool.rawValue }.joined(separator: ", ")
+        return language.pick("Stopped. It had already done this, which is not undone automatically: \(titles).",
+                             "Parado. Ya había hecho esto, que no se deshace solo: \(titles).")
+    }
+
+    /// A short reply within a voice turn (a status, a cancellation): spoken, in the transcript, and the conversation goes on.
+    private func sayInTurn(_ text: String, language: Language) async -> TurnOutcome {
+        append(TranscriptItem(role: .assistant, text: text, source: "voice"))
+        lastSpokenReply = text
+        guard settings().speakResponses else { return .listenAgain(from: nil, required: true) }
+        setPhase(.speaking(text))
+        switch await speakWithBargeIn(text: text, language: language) {
+        case .heard(let capture)?: return .handle(capture)
+        case .stop?: await interrupt(); publish { $0.inConversation = false }; return .ended
+        case .at(let position)?: return .listenAgain(from: position, required: true)
+        default: return .listenAgain(from: nil, required: true)
+        }
+    }
+
+    private func speakWithBargeIn(text: String, language: Language) async -> BargeIn? {
         let (stream, continuation) = AsyncStream<String>.makeStream()
         for phrase in SpeechSegmenter.segments(SpokenText.clean(text)) { continuation.yield(phrase) }
         continuation.finish()
@@ -826,11 +1180,25 @@ public actor Assistant {
         }
     }
 
+    /// How speech over Friday's reply ended it.
+    enum BargeIn: Sendable {
+        /// Speech at this recorder position stopped the reply; the next capture starts there (half duplex).
+        case at(Int)
+        /// Full duplex: what the person said over the reply, heard and understood as their next turn.
+        case heard(UtteranceCapture)
+        /// "Para" over the reply.
+        case stop(String)
+        /// "Espera", and then nothing within the conversation's window.
+        case abandoned
+    }
+
     /// Speaks the phrases as they arrive. With barge-in enabled, sustained speech clearly louder than the playback the
-    /// microphone picks up stops the speech; the detector calibrates on the playback itself, so it only starts once
-    /// the first audio chunk plays. Returns the recorder position where the interruption began, or nil when the reply
-    /// was spoken to the end.
-    private func speakWithBargeIn(segments: AsyncStream<String>, language: Language) async -> Int? {
+    /// microphone picks up interrupts the speech; the detector calibrates on the playback itself, so it only starts once
+    /// the first audio chunk plays. Half duplex, the reply stops there. Full duplex, it pauses and Friday listens to what
+    /// is being said: a backchannel ("sí", "vale"), "sigue", a cough or its own echo resume it where it paused; "espera"
+    /// keeps it paused; "para" stops it; anything else is the person's next turn. Returns nil when the reply was spoken
+    /// to the end.
+    private func speakWithBargeIn(segments: AsyncStream<String>, language: Language) async -> BargeIn? {
         let output = output
         let listener = listener
         let me = self
@@ -840,7 +1208,11 @@ public actor Assistant {
             return nil
         }
         let (playbackStarted, startSignal) = AsyncStream<Void>.makeStream()
-        return await withTaskGroup(of: Int?.self) { group in
+        let sensitivity = settings().interruptionSensitivity
+        let fullDuplex = settings().fullDuplex
+        let echoCanceller = echoCanceller
+        let player = output.player
+        return await withTaskGroup(of: BargeIn?.self) { group in
             group.addTask {
                 await output.speak(segments: segments, language: language) { onFirstAudio(); startSignal.yield() }
                 startSignal.finish()
@@ -849,9 +1221,28 @@ public actor Assistant {
             group.addTask {
                 var iterator = playbackStarted.makeAsyncIterator()
                 guard await iterator.next() != nil else { return nil }  // nothing was played
+                let routed = await player.isRoutedThroughEchoCanceller
+                let echoCancelled = echoCanceller?.state == .active && routed
                 // Louder and longer than for a normal endpoint while Friday talks (Jarvis-Live's echo rule): its own
-                // voice through the speakers must not count as the user.
-                return await listener.waitForSpeech(timeout: 120, minimumDuration: 0.5, calibration: 0.8, margin: 9)
+                // voice through the speakers must not count as the user. With echo cancellation the residue is near
+                // the room's floor, so a shorter, quieter interruption counts.
+                let bargeIn = sensitivity.bargeIn(echoCancelled: echoCancelled)
+                guard fullDuplex else {
+                    return await listener.waitForSpeech(
+                        timeout: 120, minimumDuration: bargeIn.minimumDuration, calibration: bargeIn.calibration, margin: bargeIn.margin
+                    ).map(BargeIn.at)
+                }
+                while !Task.isCancelled {
+                    guard let at = await listener.waitForSpeech(
+                        timeout: 120, minimumDuration: bargeIn.minimumDuration, calibration: bargeIn.calibration, margin: bargeIn.margin)
+                    else { return nil }
+                    await player.pause()
+                    if let decided = await me.understandOverlap(from: at, language: language) { return decided }
+                    if Task.isCancelled { return nil }
+                    await player.resume()
+                    await me.resumedSpeaking()
+                }
+                return nil
             }
             let first = await group.next() ?? nil
             // The loser must end inside the group: a stopped player returns from `speak` at once, and a cancelled
@@ -860,6 +1251,119 @@ public actor Assistant {
             group.cancelAll()
             return first
         }
+    }
+
+    /// What the person said over the paused reply. Nil: resume it (a backchannel, "sigue", a cough, Friday's own echo,
+    /// talk that is not for Friday).
+    private func understandOverlap(from position: Int, language: Language) async -> BargeIn? {
+        let settings = settings()
+        let spoken = voiceReply?.spokenText ?? lastSpokenReply
+        var start = position
+        var waitForWords = 1.5
+        var holding = false
+        let me = self
+        while !Task.isCancelled {
+            setPhase(.interrupted(partial: ""))
+            let outcome = await listener.listen(
+                from: start, waitForSpeech: waitForWords, giveUpAfter: holding ? waitForWords + 15 : 15,
+                isComplete: { Assistant.isCompleteShortCommand($0) }
+            ) { partial in
+                Task { await me.setPhase(.interrupted(partial: partial)) }
+            }
+            guard case .utterance(let capture) = outcome else {
+                // Nothing intelligible: after "espera" the reply is dropped; otherwise it was a noise and goes on.
+                return holding ? .abandoned : nil
+            }
+            let intent = Self.overlapIntent(capture.text, spoken: spoken, wakeWord: settings.wakeWord, variants: settings.wakeWordVariants)
+            Self.logger.info("over the reply: \(String(describing: intent), privacy: .public)")
+            switch intent {
+            case .resume, .backchannel, .echo:
+                return nil
+            case .notForFriday:
+                return holding ? .abandoned : nil
+            case .stop:
+                // "Olvida lo de los hoteles" while two things run cancels one of them, not everything.
+                if settings.fullDuplex, ConversationTasks.isCancelByReference(capture.text), !activeVoiceTasks().isEmpty {
+                    return .heard(capture)
+                }
+                return .stop(capture.text)
+            case .hold:
+                // Stay paused and listen for what comes next, as long as a follow-up may take.
+                holding = true
+                start = listener.recorder.position
+                waitForWords = settings.conversationTimeoutSeconds
+                continue
+            case .turn:
+                append(TranscriptItem(role: .system, text: language.pick("(interrupted)", "(interrumpido)"), source: "voice"))
+                return .heard(capture)
+            }
+        }
+        return nil
+    }
+
+    private func resumedSpeaking() {
+        setPhase(.speaking(voiceReply?.spokenText ?? lastSpokenReply))
+    }
+
+    enum OverlapIntent: Equatable, CustomStringConvertible {
+        case backchannel, resume, hold, stop, echo, notForFriday, turn
+        var description: String {
+            switch self {
+            case .backchannel: return "backchannel"
+            case .resume: return "resume"
+            case .hold: return "hold"
+            case .stop: return "stop"
+            case .echo: return "echo"
+            case .notForFriday: return "not for Friday"
+            case .turn: return "new turn"
+            }
+        }
+    }
+
+    /// What words said over Friday's reply mean for it.
+    static func overlapIntent(_ text: String, spoken: String, wakeWord: String, variants: [String]) -> OverlapIntent {
+        let normalized = UtteranceNormalizer.normalize(text).text
+        let key = phraseKey(normalized.isEmpty ? text : normalized)
+        guard !key.isEmpty else { return .echo }
+        if resumePhrases.contains(key) { return .resume }
+        if backchannels.contains(key) { return .backchannel }
+        switch stopKind(text) {
+        case .stop?: return .stop
+        case .hold?: return .hold
+        case nil: break
+        }
+        if isEcho(text, of: spoken) { return .echo }
+        if isConversationalFollowUp(key) || isAddressedToFriday(text, wakeWord: wakeWord, variants: variants) { return .turn }
+        return .notForFriday
+    }
+
+    /// "Sigue", "continúa", "go on": the paused reply goes on.
+    static let resumePhrases: Set<String> = [
+        "sigue", "continua", "continuar", "adelante", "sigue hablando", "puedes seguir", "sigue por favor", "continua por favor",
+        "vale sigue", "si sigue", "perdona sigue", "nada sigue", "go on", "continue", "carry on", "keep going", "go ahead",
+        "please continue", "sorry go on", "sorry continue",
+    ]
+    /// Listening noises: the person is following, not taking the turn.
+    static let backchannels: Set<String> = [
+        "si", "si si", "vale", "vale vale", "aja", "mhm", "mm", "mmm", "ya", "ya ya", "claro", "ok", "okay", "vale ok",
+        "entiendo", "de acuerdo", "ya veo", "bien", "perfecto", "genial", "guay", "aha", "uh huh", "uhum", "yes", "yeah",
+        "yep", "right", "sure", "i see", "got it", "cool", "great", "okay okay", "ah vale", "ah ok", "oh", "ah",
+    ]
+
+    /// The shapes a correction or an addition takes in a conversation ("no, desde Heathrow", "mejor el sábado", "y que
+    /// sean directos", "pero más barato", "actually make it Madrid"): addressed to Friday even without a question mark.
+    static func isConversationalFollowUp(_ key: String) -> Bool {
+        let words = key.split(separator: " ").map(String.init)
+        guard let first = words.first else { return false }
+        let openers: Set<String> = [
+            "no", "si", "eso", "ese", "esa", "mejor", "pero", "y", "que", "en", "espera", "perdona", "perdon", "oye", "bueno", "vale", "cambia", "cambialo",
+            "ahora", "tambien", "ademas", "sin", "con", "solo", "solamente", "desde", "hasta", "para", "el", "la", "los", "las",
+            "yes", "ok", "okay", "actually", "instead", "and", "also", "but", "make", "change", "only", "just", "rather", "sorry", "wait",
+            "from", "to", "with", "without",
+        ]
+        if openers.contains(first) { return true }
+        let phrases = ["en realidad", "me referia", "quise decir", "i meant", "i mean", "what about", "y si", "que sea", "que sean"]
+        return phrases.contains { key.hasPrefix($0) }
     }
 
     private func speechStarted() {

@@ -1,9 +1,10 @@
 # Pinned speech models for Friday's on-device voice (free, local — no account, key or network).
 #
-# Sources : https://github.com/k2-fsa/sherpa-onnx releases: `tts-models` (Kokoro, Piper), `asr-models` (Silero VAD).
+# Sources : https://github.com/k2-fsa/sherpa-onnx releases: `tts-models` (Kokoro, Piper), `asr-models` (Silero VAD);
+#           https://huggingface.co/pipecat-ai/smart-turn-v3 at a fixed commit (Smart Turn, the end-of-turn model).
 # Licences: Kokoro-82M v1.0 (hexgrad) Apache-2.0 — the archive's LICENSE is installed next to the model;
 #           espeak-ng-data, the phonemiser data inside the Kokoro archive, comes from espeak-ng (GPL-3.0-or-later);
-#           Silero VAD (snakers4/silero-vad) MIT.
+#           Silero VAD (snakers4/silero-vad) MIT; Smart Turn v3.2 (pipecat-ai) BSD-2-Clause.
 # They run on the sherpa-onnx library pinned in Vendor/SherpaOnnx/sherpa.lock, which must be the full "shared-lib" build
 # (the "no-tts" build answers every text-to-speech call with NULL).
 #
@@ -39,3 +40,7 @@ EXTRACT piper   vits-piper-es_ES-miro-high/README.md                  piper-es_E
 
 # Silero VAD as redistributed by sherpa-onnx: 16 kHz input, 512-sample windows.
 FILE    silero  9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx  silero_vad.onnx
+
+# Smart Turn v3.2 (CPU build, int8, 8.7 MB): reads the last 8 s of the user's voice (Whisper log-mel, 80 x 800) and gives
+# the probability that they have finished their turn, from intonation and rhythm, in 23 languages including Spanish.
+FILE    smartturn  2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f  https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx  smart-turn-v3.2/smart-turn-v3.2-cpu.onnx

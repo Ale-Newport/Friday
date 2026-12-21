@@ -157,6 +157,32 @@ struct RuntimeActivationTests {
         await harness.runtime.stop()
     }
 
+    /// The limit counts from the last activity: a conversation that keeps changing phase is not cut off.
+    @Test func activityKeepsALongConversationOpen() async throws {
+        var settings = RuntimeSettings(engineID: "alpha")
+        settings.maxSessionDuration = 30
+        let assistant = RecordingAssistant(.holdUntilReleased)
+        let harness = Harness.make(settings: settings, assistant: assistant)
+        let log = await EventLog(harness.runtime)
+        try await harness.startListening()
+        try await harness.activate()
+        try await harness.runtime.waitForState("command session") { if case .commandSession = $0 { true } else { false } }
+        try await eventually("timeout timer armed") { harness.clock.sleeperCount >= 1 }
+        let session = try #require(assistant.calls.first?.session)
+
+        for phase in [AssistantPhase.thinking, .speaking, .listening] {
+            harness.clock.advance(by: .seconds(20))
+            session.setPhase(phase)
+            // Once the runtime has seen the phase, the old timer is cancelled and a new one counts from now.
+            try await harness.runtime.waitForSnapshot("\(phase)") { $0.assistantPhase == phase }
+        }
+        // 60 s since the wake word, but only 20 s since the last activity.
+        #expect(log.sessionOutcomes.isEmpty)
+        harness.clock.advance(by: .seconds(31))
+        try await eventually("the time-out logged") { log.sessionOutcomes == [.timedOut] }
+        await harness.runtime.stop()
+    }
+
     @Test func theAssistantCanEndTheSessionBeforeItsHandlerReturns() async throws {
         let assistant = RecordingAssistant(.holdUntilReleased)
         let harness = Harness.make(assistant: assistant)

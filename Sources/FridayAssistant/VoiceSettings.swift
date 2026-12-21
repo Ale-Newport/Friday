@@ -63,11 +63,36 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
     public var wakeWordDuringSpeech = true
     /// How loud Friday makes itself, and whether it may raise the Mac's volume while speaking (off until the user says so).
     public var audibility = AudibilityPolicy()
+    /// Full duplex: Friday keeps listening while it talks and works. Speech over it pauses the reply and is understood
+    /// ("espera" waits, "sigue" resumes, "olvídalo" cancels, a correction changes the running task) instead of simply
+    /// cutting it off; a long task keeps running while the conversation goes on.
+    public var fullDuplex = true
+    /// During a conversation, remove Friday's own voice from the microphone (macOS voice processing), so the user can
+    /// talk over it at a normal level. Not used with headphones, which have no echo.
+    public var echoCancellation = true
+    /// How readily speech over Friday counts as an interruption.
+    public var interruptionSensitivity: InterruptionSensitivity = .normal
     /// Bumped when a default changes in a way stored settings should follow (see `init(from:)`).
     public var revision = VoiceSettings.currentRevision
     public static let currentRevision = 2
 
     public enum Acknowledgement: String, Codable, Sendable, CaseIterable { case chime, spoken, silent }
+
+    public enum InterruptionSensitivity: String, Codable, Sendable, CaseIterable {
+        case low, normal, high
+        /// Seconds of speech, and decibels above the calibrated playback level, that make an interruption.
+        public func bargeIn(echoCancelled: Bool) -> (minimumDuration: Double, margin: Float, calibration: Double) {
+            switch (self, echoCancelled) {
+            case (.low, false): return (0.7, 11, 0.8)
+            case (.normal, false): return (0.5, 9, 0.8)
+            case (.high, false): return (0.35, 7, 0.8)
+            // With Friday's voice removed the residue is near the room's floor: shorter and quieter speech counts.
+            case (.low, true): return (0.4, 8, 0.4)
+            case (.normal, true): return (0.25, 6, 0.4)
+            case (.high, true): return (0.18, 5, 0.4)
+            }
+        }
+    }
 
     public init() {}
 
@@ -77,6 +102,7 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         case speakingRate, speakingVolume, speakResponses, speakTypedResponses, acknowledgementStyle, bargeInEnabled, verifyWakeWord
         case wakeWordVariants, acknowledgeLongTasks, stopWatcherEnabled, secondOpinionEnabled, revision
         case verifyOnlyUncertain, confidentWakeScore, adaptiveEndpointing, quickEndpointSeconds, wakeWordDuringSpeech, audibility, streamOnlineVoice, keepActivationSamples
+        case fullDuplex, echoCancellation, interruptionSensitivity
     }
 
     public init(from decoder: Decoder) throws {
@@ -114,6 +140,9 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         audibility = try c.decodeIfPresent(AudibilityPolicy.self, forKey: .audibility) ?? d.audibility
         streamOnlineVoice = try c.decodeIfPresent(Bool.self, forKey: .streamOnlineVoice) ?? d.streamOnlineVoice
         keepActivationSamples = try c.decodeIfPresent(Bool.self, forKey: .keepActivationSamples) ?? d.keepActivationSamples
+        fullDuplex = try c.decodeIfPresent(Bool.self, forKey: .fullDuplex) ?? d.fullDuplex
+        echoCancellation = try c.decodeIfPresent(Bool.self, forKey: .echoCancellation) ?? d.echoCancellation
+        interruptionSensitivity = try c.decodeIfPresent(InterruptionSensitivity.self, forKey: .interruptionSensitivity) ?? d.interruptionSensitivity
         let stored = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
         if stored < 2 {
             // Revision 2: the old defaults (Kokoro, 0.8 s endpointing) move to the new ones; explicit choices stay.

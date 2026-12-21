@@ -75,7 +75,7 @@ public struct EngineIPCHandler: IPCRequestHandling {
             let response = await engine.resolve(token: token, decision: decision, language: language, source: .ipc)
             return IPCResponse(engine: response, id: id)
 
-        case .assistant, .voice, .synthesize, .transcript:
+        case .assistant, .voice, .synthesize, .transcript, .conversation:
             if let extensionHandler, let response = await extensionHandler(request, connectionID) { return response }
             return .failure("unsupported", "This program does not serve “\(request.type.rawValue)” requests.", id: id)
         }

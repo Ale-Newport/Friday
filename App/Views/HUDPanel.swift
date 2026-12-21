@@ -127,6 +127,7 @@ struct AssistantHUDView: View {
         case .thinking: return app.t("Thinking…", "Pensando…")
         case .acting(let step): return step
         case .speaking: return app.t("Speaking", "Hablando")
+        case .interrupted(let partial): return partial.isEmpty ? app.t("Paused — listening…", "En pausa — te escucho…") : partial
         case .waiting(let question): return question
         case .error(let message): return message
         }
@@ -204,6 +205,7 @@ struct FridayOrb: View {
         case .thinking: return .purple
         case .acting: return .green
         case .speaking: return .orange
+        case .interrupted: return .teal
         case .waiting: return .yellow
         case .error: return .red
         case .idle: return .cyan

@@ -263,7 +263,7 @@ struct RuntimeEngineTests {
         let harness = Harness.make()
         try await harness.startListening()
         let capture = VoiceCapture()
-        harness.runtime.setAudioTap { samples, rate in capture.append(samples, sampleRate: rate) }
+        harness.runtime.setAudioTap { samples, rate, _ in capture.append(samples, sampleRate: rate) }
         harness.capture.push(seconds: 1)
         #expect(abs(capture.seconds - 1) < 0.05, "\(capture.seconds)")
 

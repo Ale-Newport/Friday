@@ -190,7 +190,7 @@ public actor VoiceLesson {
             return
         }
         accuracyLease = lease
-        runtime.setAudioTap { samples, rate in capture.append(samples, sampleRate: rate) }
+        runtime.setAudioTap { samples, rate, _ in capture.append(samples, sampleRate: rate) }
         recordingAttached = true
         set(.calibrating)
         let interval = tickInterval, clock = self.clock

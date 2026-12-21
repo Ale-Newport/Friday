@@ -18,6 +18,10 @@ public struct UtteranceCapture: Sendable {
     public var quietBeforeEndpoint: Double = 0
     /// Ended early because the words already made a complete short command.
     public var quickEndpoint = false
+    /// What decided the end of the turn: the end-of-turn model's verdict on the last pause (0…1, nil when it did not
+    /// run) and what the words said.
+    public var turnEndProbability: Float?
+    public var turnWords: TurnCompleteness?
 }
 
 /// The silence at the end of what has been heard: 20 ms frames, "quiet" meaning 18 dB below the loudest recent speech
@@ -92,6 +96,8 @@ public actor VoiceListener {
     private let makeWatchDetector: @Sendable () -> any VoiceActivityDetector
     private var watchDetector: (any VoiceActivityDetector)?
     private let settings: @Sendable () -> VoiceSettings
+    /// Reads the sound of the last words at each pause (Smart Turn); nil: silence and words decide alone.
+    private let turnDetector: (any TurnEndDetector)?
     private var current: Task<ListenOutcome, Never>?
     private var generation = 0
     /// One detector, reset per utterance: building a Silero detector loads an ONNX model.
@@ -114,9 +120,11 @@ public actor VoiceListener {
 
     public init(
         recorder: MicrophoneRecorder, recognizers: [any SpeechRecognizer], detector: @escaping @Sendable () -> any VoiceActivityDetector,
-        watchDetector: (@Sendable () -> any VoiceActivityDetector)? = nil, settings: @escaping @Sendable () -> VoiceSettings
+        watchDetector: (@Sendable () -> any VoiceActivityDetector)? = nil, turnDetector: (any TurnEndDetector)? = nil,
+        settings: @escaping @Sendable () -> VoiceSettings
     ) {
         self.recorder = recorder
+        self.turnDetector = turnDetector
         self.recognizers = Dictionary(uniqueKeysWithValues: recognizers.map { ($0.id, $0) })
         self.makeDetector = detector
         self.makeWatchDetector = watchDetector ?? { EnergyVoiceActivityDetector(minimumSilence: 0.35, minimumSpeech: 0.15, maximumSpeech: 4) }
@@ -138,7 +146,13 @@ public actor VoiceListener {
 
     public func warmUp() async {
         for recognizer in recognizers.values { await recognizer.warmUp() }
+        if let turnDetector, turnDetector.availability().isAvailable {
+            await Task.detached(priority: .utility) { turnDetector.warmUp() }.value
+        }
     }
+
+    /// Whether the end-of-turn model is installed and loaded, for diagnostics.
+    public func turnDetectorAvailability() -> FridaySpeech.EngineAvailability? { turnDetector?.availability() }
 
     public func setSecondOpinion(_ provider: SecondOpinion?) { secondOpinion = provider }
 
@@ -257,6 +271,8 @@ public actor VoiceListener {
         }
         guard myGeneration == generation else { session.cancel(); return .cancelled }
         let detector = detector(for: settings)
+        let turnDetector = (settings.adaptiveEndpointing && turnDetector?.availability().isAvailable == true) ? turnDetector : nil
+        let policy = TurnPolicy(fallback: settings.endpointSilenceSeconds)
         let task = Task<ListenOutcome, Never> {
             let clock = ContinuousClock()
             let started = clock.now
@@ -280,6 +296,12 @@ public actor VoiceListener {
             var trailing = TrailingSilence()
             var sawSpeech = false
             var quick = false
+            // Turn-taking: each pause is judged once (the model reads the last 8 s), and the words are read again on
+            // every tick, so "busca vuelos para el…" keeps the turn open while "¿qué hora es?" ends it at once.
+            var pauseJudged = false
+            var voiceVerdict: Float?
+            var wordsVerdict: TurnCompleteness?
+            var segmentClosedAt: ContinuousClock.Instant?
             defer { reader.cancel() }
             while !Task.isCancelled {
                 let (samples, next) = recorder.drain(since: position)
@@ -290,23 +312,51 @@ public actor VoiceListener {
                     trailing.accept(samples)
                 }
                 if detector.isSpeechActive { sawSpeech = true }
+                if trailing.quietFrames == 0 {   // speech again: a new pause will be judged afresh
+                    pauseJudged = false
+                    voiceVerdict = nil
+                    segmentClosedAt = nil
+                }
                 // "Heard speech" means the detector closed a segment, not that it flickered: both detectors raise
                 // `isSpeechActive` on the first loud frame and drop anything shorter than their minimum without ever
                 // producing a segment (a cough, a key click, the chime through the speakers).
                 let segments = detector.popSegments()
                 if !segments.isEmpty { heardSpeech = true }
                 let elapsed = started.duration(to: clock.now)
+                let heardText = partial.withLock { $0 }
+                let turnTaking = settings.adaptiveEndpointing && !heardText.isEmpty
                 if heardSpeech, !segments.isEmpty, !detector.isSpeechActive {
-                    speechEndedAt = clock.now
-                    break
+                    // The detector's own silence has passed. Without turn-taking (or with no words yet) that ends the
+                    // utterance, as it always did; with it, the policy below may give an unfinished sentence longer.
+                    if !turnTaking {
+                        speechEndedAt = clock.now
+                        break
+                    }
+                    segmentClosedAt = segmentClosedAt ?? clock.now
                 }
-                if settings.adaptiveEndpointing, let isComplete, sawSpeech, trailing.speechSeen,
-                   trailing.quietSeconds >= settings.quickEndpointSeconds, settings.quickEndpointSeconds < settings.endpointSilenceSeconds,
-                   isComplete(partial.withLock { $0 }) {
-                    heardSpeech = true
-                    quick = true
-                    speechEndedAt = clock.now
-                    break
+                if turnTaking, sawSpeech, trailing.speechSeen {
+                    var quiet = trailing.quietSeconds
+                    // In a noisy room the level may never fall far enough to count as quiet; the detector's closed
+                    // segment still says how long the voice has been silent.
+                    if let closed = segmentClosedAt, !detector.isSpeechActive {
+                        let since = closed.duration(to: clock.now)
+                        quiet = max(quiet, settings.endpointSilenceSeconds + Double(since.components.seconds) + Double(since.components.attoseconds) / 1e18)
+                    }
+                    if policy.shouldJudge(quietSeconds: quiet) {
+                        if !pauseJudged, let turnDetector {
+                            pauseJudged = true
+                            let window = recorder.samples(from: max(startPosition, position - Int(turnDetector.windowSeconds) * MicrophoneRecorder.sampleRate), to: position)
+                            voiceVerdict = await Task.detached(priority: .userInitiated) { try? turnDetector.probabilityOfTurnEnd(window) }.value
+                        }
+                        let words: TurnCompleteness = isComplete?(heardText) == true ? .complete : LexicalTurnCues.judge(heardText)
+                        wordsVerdict = words
+                        if policy.shouldEnd(quietSeconds: quiet, words: words, voice: voiceVerdict) {
+                            heardSpeech = true
+                            quick = quiet < settings.endpointSilenceSeconds
+                            speechEndedAt = clock.now
+                            break
+                        }
+                    }
                 }
                 // The wait for the first words keeps running while nothing is confirmed and nothing is in progress.
                 if !heardSpeech, !detector.isSpeechActive, elapsed > .seconds(noSpeechLimit) {
@@ -354,10 +404,14 @@ public actor VoiceListener {
             guard !text.isEmpty else { return heardSpeech ? .unintelligible : .silence }
             // The words decide the language when they are clear; the lane that won only breaks ties (#3).
             let language = LanguageDetector.resolve(text, heard: heardLanguage)
-            if quick { VoiceListener.logger.info("quick endpoint after \(String(format: "%.2f", trailing.quietSeconds), privacy: .public) s of silence") }
+            if let wordsVerdict {
+                let voice = voiceVerdict.map { String(format: "%.2f", $0) } ?? "-"
+                VoiceListener.logger.info("turn ended after \(String(format: "%.2f", trailing.quietSeconds), privacy: .public) s: words \(wordsVerdict.rawValue, privacy: .public), voice \(voice, privacy: .public)")
+            }
             return .utterance(UtteranceCapture(
                 text: text, language: language, confidence: confidence, heardSpeech: heardSpeech, speechEndedAt: speechEndedAt,
-                transcriptReadyAt: clock.now, quietBeforeEndpoint: trailing.quietSeconds, quickEndpoint: quick))
+                transcriptReadyAt: clock.now, quietBeforeEndpoint: trailing.quietSeconds, quickEndpoint: quick,
+                turnEndProbability: voiceVerdict, turnWords: wordsVerdict))
         }
         current = task
         let outcome = await withTaskCancellationHandler {

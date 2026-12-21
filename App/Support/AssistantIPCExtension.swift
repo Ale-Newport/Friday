@@ -3,6 +3,7 @@ import FridayAssistant
 import FridayAudio
 import FridayCore
 import FridayIPC
+import os
 import WakeWordCore
 
 /// Serves the assistant-level control-channel requests (`fridayctl --say`, `--voice`, `--synthesize`): the same
@@ -43,6 +44,9 @@ struct AssistantIPCExtension: Sendable {
 
         case .voice:
             return await injectVoice(request)
+
+        case .conversation:
+            return await playConversation(request)
 
         case .transcript:
             let items = await assistant.current.transcript.suffix(max(1, min(request.index ?? 20, 200)))
@@ -156,6 +160,147 @@ struct AssistantIPCExtension: Sendable {
         return response
     }
 
+    // MARK: Conversation scripts (full-duplex tests)
+
+    private struct ConversationScript: Decodable {
+        struct Step: Decodable {
+            var file: String
+            /// any, working (thinking or running a step), speaking, listening (waiting for the next turn), idle.
+            var when: String?
+            /// Seconds after `when` holds.
+            var delay: Double?
+        }
+        var steps: [Step]
+        /// Seconds to wait for each step's phase, and for the session to end after the last one.
+        var stepTimeout: Double?
+        var settle: Double?
+    }
+
+    /// Plays the steps of a conversation script into the microphone, each when the assistant reaches the phase it
+    /// names, and reports everything that happened (phases, what Friday heard and said, latencies) on one timeline.
+    private func playConversation(_ request: IPCRequest) async -> IPCResponse {
+        guard let injectable else {
+            return .failure("unsupported", "Audio injection is unavailable: Friday was started with synthetic audio.", id: request.id)
+        }
+        guard let path = request.file, let data = FileManager.default.contents(atPath: path) else {
+            return .failure("invalid_request", "A conversation request needs a readable script “file”.", id: request.id)
+        }
+        let script: ConversationScript
+        do { script = try JSONDecoder().decode(ConversationScript.self, from: data) } catch {
+            return .failure("invalid_request", "The script is not valid: \(error.localizedDescription)", id: request.id)
+        }
+        let base = URL(fileURLWithPath: path).deletingLastPathComponent()
+        var audio: [(samples: [Float], sampleRate: Double)] = []
+        for step in script.steps {
+            let url = step.file.hasPrefix("/") ? URL(fileURLWithPath: step.file) : base.appendingPathComponent(step.file)
+            do { audio.append(try InjectableCaptureSource.load(contentsOf: url)) } catch {
+                return .failure("invalid_request", "Could not read \(url.path): \(error.localizedDescription)", id: request.id)
+            }
+        }
+        guard !audio.isEmpty else { return .failure("invalid_request", "The script has no steps.", id: request.id) }
+        var wake = await wakeRuntime.snapshot()
+        for _ in 0..<40 where wake.state != .listening {
+            try? await Task.sleep(for: .milliseconds(500))
+            wake = await wakeRuntime.snapshot()
+        }
+        guard case .listening = wake.state else {
+            return .failure("not_listening", "The wake-word runtime is not listening (\(Self.describe(wake.state))).", id: request.id)
+        }
+
+        let baseline = await assistant.current
+        let (stream, continuation) = AsyncStream<AssistantSnapshot>.makeStream()
+        let observer = await assistant.observe { continuation.yield($0) }
+        defer {
+            continuation.finish()
+            Task { await assistant.stopObserving(observer) }
+        }
+        let clock = ContinuousClock()
+        let started = clock.now
+        let timeline = OSAllocatedUnfairLock<[JSONValue]>(initialState: [])
+        let note: @Sendable (String, String) -> Void = { kind, text in
+            let t = Self.seconds(started.duration(to: clock.now))
+            timeline.withLock { $0.append(.object(["t": .double((t * 100).rounded() / 100), "kind": .string(kind), "text": .string(text)])) }
+        }
+        // Everything the assistant does is noted as it happens, while the steps wait for their moment.
+        let latest = OSAllocatedUnfairLock(initialState: baseline)
+        let watcher = Task {
+            var seenItems = baseline.transcript.count
+            var lastPhase = ""
+            var turns: [JSONValue] = []
+            var lastLatency = baseline.lastLatency
+            for await snapshot in stream {
+                latest.withLock { $0 = snapshot }
+                let phase = Self.describe(snapshot.phase as FridayAssistant.AssistantPhase)
+                if phase != lastPhase, !phase.hasPrefix("listening(") || lastPhase == "listening" {
+                    note("phase", phase)
+                }
+                lastPhase = phase
+                let items = Array(snapshot.transcript.dropFirst(seenItems))
+                for item in items where !item.isStreaming {
+                    note(Self.describe(item.role), item.text)
+                }
+                seenItems += items.filter { !$0.isStreaming }.count
+                if let latency = snapshot.lastLatency, latency.speechDoneAt != lastLatency?.speechDoneAt, latency.speechDoneAt != nil {
+                    lastLatency = latency
+                    var turn: JSONObject = ["heard": .string(snapshot.transcript.last(where: { $0.role == .user })?.text ?? "")]
+                    if let json = await Self.latencyJSON(latency) { turn["latency"] = json }
+                    turns.append(.object(turn))
+                }
+            }
+            return turns
+        }
+
+        func phaseMatches(_ when: String, _ snapshot: AssistantSnapshot) -> Bool {
+            switch (when, snapshot.phase) {
+            case ("any", _): return true
+            case ("working", .thinking), ("working", .acting): return true
+            case ("speaking", .speaking): return true
+            case ("listening", .listening(let partial)): return partial.isEmpty && snapshot.inVoiceSession
+            case ("idle", .idle): return !snapshot.inVoiceSession
+            default: return false
+            }
+        }
+        let stepTimeout = script.stepTimeout ?? 60
+        var played = 0
+        for (index, step) in script.steps.enumerated() {
+            let when = index == 0 ? "any" : (step.when ?? "listening")
+            let waitStarted = clock.now
+            while !phaseMatches(when, latest.withLock { $0 }) {
+                if Self.seconds(waitStarted.duration(to: clock.now)) > stepTimeout { break }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            guard phaseMatches(when, latest.withLock { $0 }) else {
+                note("gave up", "step \(index + 1) never saw the phase “\(when)”")
+                break
+            }
+            if let delay = step.delay, delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            let clip = audio[index]
+            guard injectable.inject(clip.samples, sampleRate: clip.sampleRate, leadingSilence: index == 0 ? 1.0 : 0.05, trailingSilence: 0.8) else {
+                note("gave up", "the microphone capture is not running")
+                break
+            }
+            note("inject", "\(step.file) (\(String(format: "%.1f", Double(clip.samples.count) / clip.sampleRate)) s, when \(when))")
+            played += 1
+            // The next step's phase is judged after this clip has been heard (its own audio would match it at once).
+            let seconds = Double(clip.samples.count) / clip.sampleRate + (index == 0 ? 1.0 : 0.05)
+            try? await Task.sleep(for: .seconds(seconds))
+        }
+        // Let the session finish: back to waiting for the wake word, or the time limit.
+        let settleStarted = clock.now
+        while latest.withLock({ $0.inVoiceSession }), Self.seconds(settleStarted.duration(to: clock.now)) < (script.settle ?? stepTimeout) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        note("end", latest.withLock { $0.inVoiceSession } ? "session still open" : "session ended")
+        continuation.finish()
+        let turns = await watcher.value
+        let events = timeline.withLock { $0 }
+        let complete = played == script.steps.count
+        return IPCResponse(
+            id: request.id, success: complete, status: complete ? "completed" : "incomplete",
+            message: "Played \(played) of \(script.steps.count) steps in \(String(format: "%.1f", Self.seconds(started.duration(to: clock.now)))) s.",
+            data: ["timeline": .array(events), "turns": .array(turns)])
+    }
+
     // MARK: Status
 
     /// The voice stack's state for `status` requests.
@@ -214,6 +359,7 @@ struct AssistantIPCExtension: Sendable {
         case .thinking: return "thinking"
         case .acting(let step): return "acting(\(step))"
         case .speaking: return "speaking"
+        case .interrupted(let partial): return partial.isEmpty ? "interrupted" : "interrupted(\(partial))"
         case .waiting(let what): return "waiting(\(what))"
         case .error(let message): return "error(\(message))"
         }

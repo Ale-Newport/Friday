@@ -18,7 +18,15 @@ public final class MicrophoneRecorder: @unchecked Sendable {
         var scratch: [Float] = []
         var lastArrival = HostTime.now
         var lastLevel: Float = -120
+        /// Where recent buffers started: (ring position of their first resampled sample, its capture time). Lets a
+        /// detector's timestamp be turned into the exact sample, across gaps (a capture restart, the switch to echo
+        /// cancellation) and however late the buffer reached the tap.
+        var anchors: [(position: Int, time: HostTime)] = []
+        var anchorStart = 0
     }
+
+    /// Buffers kept as anchors (≈ 25 s at 10 buffers per second).
+    static let anchorLimit = 256
 
     private let lock = NSLock()
     private var state: State
@@ -32,12 +40,18 @@ public final class MicrophoneRecorder: @unchecked Sendable {
 
     /// The wake-word pipeline's `AudioTap`. Samples arrive at the microphone's rate (often 48 kHz); they are
     /// resampled to 16 kHz here.
-    public func tap(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double) {
+    public func tap(_ samples: UnsafeBufferPointer<Float>, sampleRate: Double, hostTime: HostTime? = nil) {
         guard sampleRate >= 1_000, !samples.isEmpty else { return }
         lock.lock()
         defer { lock.unlock() }
         if state.resampler == nil || state.resampler?.inputRate != sampleRate {
             state.resampler = StreamingResampler(inputRate: sampleRate, outputRate: Double(Self.sampleRate))
+        }
+        if let hostTime, let resampler = state.resampler {
+            // The resampler's look-ahead delays its output: the first sample written now was captured that much
+            // before this buffer's first sample.
+            let delay = Double(resampler.latencyInputSamples) / sampleRate
+            appendAnchor(position: state.totalWritten, time: hostTime.advanced(bySeconds: -delay))
         }
         state.scratch.removeAll(keepingCapacity: true)
         state.resampler?.process(samples, appendingTo: &state.scratch)
@@ -60,9 +74,32 @@ public final class MicrophoneRecorder: @unchecked Sendable {
     public var position: Int { lock.withLock { state.totalWritten } }
     public var lastLevelDecibels: Float { lock.withLock { state.lastLevel } }
 
-    /// The sample position that corresponds to a host time, assuming the latest buffer ended at its arrival time.
+    private func appendAnchor(position: Int, time: HostTime) {
+        if state.anchors.count < Self.anchorLimit {
+            state.anchors.append((position, time))
+        } else {
+            state.anchors[state.anchorStart] = (position, time)
+            state.anchorStart = (state.anchorStart + 1) % Self.anchorLimit
+        }
+    }
+
+    /// The sample position that corresponds to a host time. With capture times (the app's microphone) it is exact to
+    /// the sample: the latest buffer that started at or before `time`, plus the samples since its start. Without them
+    /// (tests feeding samples directly) the latest buffer is assumed to have ended when it arrived.
     public func position(at time: HostTime) -> Int {
         lock.withLock {
+            let count = state.anchors.count
+            if count > 0 {
+                var best: (position: Int, time: HostTime)?
+                for offset in 0..<count {
+                    let anchor = state.anchors[(state.anchorStart + offset) % count]
+                    if anchor.time <= time, best.map({ anchor.time >= $0.time }) ?? true { best = anchor }
+                }
+                if let best {
+                    let position = best.position + Int((time.seconds(since: best.time) * Double(Self.sampleRate)).rounded())
+                    return max(0, min(state.totalWritten, position))
+                }
+            }
             let secondsAgo = time.seconds(since: state.lastArrival)
             return max(0, state.totalWritten + Int(secondsAgo * Double(Self.sampleRate)))
         }

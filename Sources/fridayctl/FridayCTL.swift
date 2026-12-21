@@ -14,6 +14,7 @@ USAGE
   fridayctl [options] --tools | --status | --ping
   fridayctl [options] --say "what's on my calendar today?" [--speak]
   fridayctl [options] --voice recording.wav
+  fridayctl [options] --conversation script.json
   fridayctl [options] --synthesize "Jarvis, abre Notas" --output /tmp/abre-notas.wav [--language es]
   fridayctl [options] --transcript [N]
 
@@ -27,6 +28,9 @@ OPTIONS
   --say                Run the words that follow through the voice assistant's pipeline (transcript, memory)
   --speak              With --say: also speak the reply aloud
   --voice FILE         Play FILE into the microphone pipeline as if spoken (wake word included) and report the turn
+  --conversation FILE  Play a JSON script of utterances, each when Friday is in the phase it names, and print the
+                       timeline: {"steps": [{"file": "a.wav"}, {"file": "b.wav", "when": "working", "delay": 0.5}]}
+                       when: any, working, speaking, listening (waiting for the next turn), idle; delay in seconds
   --synthesize TEXT    Write TEXT as speech to --output FILE (no playback)
   --output FILE        Output WAV for --synthesize
   --engine ID          Voice engine for --synthesize (neural, piper, kokoro, apple); default: the configured chain
@@ -84,6 +88,9 @@ func parse(_ arguments: [String]) -> Options {
         case "--voice":
             options.request.type = .voice
             options.request.file = absolutePath(value(for: argument))
+        case "--conversation":
+            options.request.type = .conversation
+            options.request.file = absolutePath(value(for: argument))
         case "--synthesize":
             options.request.type = .synthesize
             options.request.command = value(for: argument)
@@ -121,6 +128,7 @@ func parse(_ arguments: [String]) -> Options {
     }
     if options.request.type == .synthesize, options.request.output == nil { fail("--synthesize needs --output FILE.") }
     if options.request.type == .voice { options.timeout = max(options.timeout, 150) }
+    if options.request.type == .conversation { options.timeout = max(options.timeout, 600) }
     options.request.language = options.language
     // Assistant turns share one session so consecutive `--say` calls keep their conversation; engine commands get a
     // session of their own so a stray "yes" never answers an older invocation's question.
@@ -138,6 +146,21 @@ func render(_ response: IPCResponse) {
             print("\(time) \(role.padding(toLength: 9, withPad: " ", startingAt: 0)) [\(item["source"]?.stringValue ?? "")] \(item["text"]?.stringValue ?? "")" + (tools.isEmpty ? "" : "  {\(tools.joined(separator: ", "))}"))
         }
         return
+    }
+    if let data = response.data?.objectValue, let timeline = data["timeline"]?.arrayValue {
+        for event in timeline {
+            let t = event["t"]?.doubleValue.map { String(format: "%7.2f", $0) } ?? "      ?"
+            print("\(t)  \(event["kind"]?.stringValue ?? "?")".padding(toLength: 22, withPad: " ", startingAt: 0) + (event["text"]?.stringValue ?? ""))
+        }
+        if let turns = data["turns"]?.arrayValue, !turns.isEmpty {
+            print("\nturns:")
+            for turn in turns {
+                let keys = ["speechEndToTranscriptMs", "planningMs", "toolsMs", "firstAudioMs", "totalMs"]
+                let latency = turn["latency"]?.objectValue ?? [:]
+                print("  \(turn["heard"]?.stringValue ?? "")  " + keys.compactMap { key in latency[key]?.intValue.map { "\(key)=\($0)" } }.joined(separator: " "))
+            }
+        }
+        print("")
     }
     if let data = response.data?.objectValue, data["wake_word_detected"] != nil {
         print("wake word detected: \(data["wake_word_detected"]?.boolValue == true ? "yes" : "no")")
