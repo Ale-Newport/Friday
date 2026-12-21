@@ -21,7 +21,7 @@ public actor Assistant {
     public let listener: VoiceListener
     public let output: SpeechOutput
     public let web: WebAgentIntegration?
-    private let settings: @Sendable () -> VoiceSettings
+    let settings: @Sendable () -> VoiceSettings
     private let onTurn: (@Sendable (String, String, Language?) async -> Void)?
 
     private var snapshot = AssistantSnapshot()
@@ -50,7 +50,7 @@ public actor Assistant {
     private var manualPrompt: PendingPrompt?
     private var manualAnswer: Bool?
     /// What Friday last said aloud: a conversation-mode capture that repeats it is the speakers heard by the microphone.
-    private var lastSpokenReply = ""
+    var lastSpokenReply = ""
     /// The voice reply being spoken while the model is still writing it (see `process`).
     private var voiceReply: VoiceReplyStream?
     /// A second instance of the wake-word engine, run only while a voice command works or Friday speaks, so "Jarvis…"
@@ -149,7 +149,7 @@ public actor Assistant {
         for handler in observers.values { handler(snapshot) }
     }
 
-    private func setPhase(_ phase: AssistantPhase) {
+    func setPhase(_ phase: AssistantPhase) {
         publish { $0.phase = phase }
         if case .speaking = phase { lastTalkAt = Date() }
         if let session = activeSession {
@@ -165,7 +165,7 @@ public actor Assistant {
 
     /// Back to idle unless another command is still running (the HUD must not show idle while it works). An error
     /// stays until the next interaction replaces it, so the HUD can show it before hiding.
-    private func settle() {
+    func settle() {
         guard running.isEmpty else { return }
         switch snapshot.phase {
         case .error: return
@@ -176,7 +176,7 @@ public actor Assistant {
         }
     }
 
-    private func append(_ item: TranscriptItem) { publish { $0.transcript.append(item) } }
+    func append(_ item: TranscriptItem) { publish { $0.transcript.append(item) } }
 
     // MARK: Typed commands (chat, IPC, hotkey)
 
@@ -258,7 +258,7 @@ public actor Assistant {
     ///
     /// Full duplex, a voice request can instead run `alongside` what is in flight (a question while a web search
     /// works): it neither cancels nor waits for the other commands.
-    private func run(_ request: CommandRequest, voiceLatency: LatencyReport? = nil, alongside: Bool = false, long: Bool = false) async -> EngineResponse {
+    func run(_ request: CommandRequest, voiceLatency: LatencyReport? = nil, alongside: Bool = false, long: Bool = false) async -> EngineResponse {
         let itemID = UUID()
         append(TranscriptItem(id: itemID, role: .assistant, text: "", source: request.source.rawValue, isStreaming: true))
         if request.source == .voice, voiceReply != nil, voiceReply?.itemID == nil { voiceReply?.itemID = itemID }
@@ -594,6 +594,11 @@ public actor Assistant {
         var followUpDeadline: ContinuousClock.Instant?
         latency.wakeToListenMs = milliseconds(activatedAt.duration(to: clock.now))
         latency.listeningAt = Date().timeIntervalSince1970
+        // Another conversation provider (Settings ▸ Voice): it runs the session; Friday's planner still does the work.
+        if let provider = await externalProvider(id: settings.conversationProvider) {
+            if await runProviderSession(provider, from: startPosition, language: nil) { return }
+            Self.logger.info("conversation provider unavailable; using Friday's own pipeline")
+        }
         /// A turn heard while Friday was speaking (full duplex): handled next, without listening for it again.
         var heardOver: UtteranceCapture?
         while !Task.isCancelled {
@@ -976,6 +981,26 @@ public actor Assistant {
             return result
         }
         return result
+    }
+
+    // MARK: Conversation providers
+
+    /// Conversation backends besides Friday's own pipeline (none ship today: see docs/PERSONAPLEX_EVALUATION.md).
+    private var conversationProviders: [any RealtimeConversationProvider] = []
+
+    public func setConversationProviders(_ providers: [any RealtimeConversationProvider]) {
+        conversationProviders = providers.filter { !$0.isBuiltInPipeline }
+    }
+
+    public var availableConversationProviders: [any RealtimeConversationProvider] {
+        [CascadedConversationProvider()] + conversationProviders
+    }
+
+    private func externalProvider(id: String) async -> (any RealtimeConversationProvider)? {
+        guard id != CascadedConversationProvider.identifier,
+              let provider = conversationProviders.first(where: { $0.id == id }) else { return nil }
+        guard case .available = await provider.availability() else { return nil }
+        return provider
     }
 
     // MARK: Full duplex: work that outlives its turn

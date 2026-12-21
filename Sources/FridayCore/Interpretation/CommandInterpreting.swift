@@ -11,6 +11,9 @@ public struct InterpretationRequest: Sendable {
     /// build their prompt.
     public var tools: [ToolDescriptor]
     public var conversation: [ConversationTurn] = []
+    /// One line per turn older than `conversation` (oldest first): what was asked and what came of it. Data, never
+    /// instructions; it lets "¿y el día siguiente?" resolve late in a long conversation.
+    public var earlierConversation: [String] = []
     public var observations: [ToolResult] = []
     public var round = 0
     /// Successful calls in the current workflow only; used to reuse unchanged read observations.
@@ -81,6 +84,33 @@ public struct ProposedToolCall: Sendable, Hashable {
     public init(tool: String, arguments: JSONObject) {
         self.tool = tool
         self.arguments = arguments
+    }
+}
+
+/// The turns of a conversation that no longer fit its window, folded into short lines: an incremental summary that
+/// costs no model call. Bounded in lines and characters.
+public struct ConversationDigest: Sendable, Equatable {
+    public private(set) var lines: [String] = []
+    public var maximumLines = 16
+    public var maximumCharacters = 2_400
+
+    public init() {}
+
+    public mutating func fold(_ turn: ConversationTurn) {
+        lines.append(Self.line(for: turn))
+        while lines.count > maximumLines || (lines.count > 1 && lines.joined().count > maximumCharacters) { lines.removeFirst() }
+    }
+
+    /// "asked: … → answered: … (tools: calendar.list_events)".
+    public static func line(for turn: ConversationTurn) -> String {
+        func clip(_ text: String, _ limit: Int) -> String {
+            let flat = text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+            return flat.count <= limit ? flat : String(flat.prefix(limit - 1)) + "…"
+        }
+        var line = "asked: \(clip(turn.text, 160)) → answered: \(clip(turn.summary, 180))"
+        let tools = turn.results.filter(\.success).map(\.tool.rawValue)
+        if !tools.isEmpty { line += " (tools: \(Array(Set(tools)).sorted().prefix(4).joined(separator: ", ")))" }
+        return line
     }
 }
 

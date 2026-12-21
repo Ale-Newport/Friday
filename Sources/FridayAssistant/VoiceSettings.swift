@@ -67,6 +67,9 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
     /// ("espera" waits, "sigue" resumes, "olvídalo" cancels, a correction changes the running task) instead of simply
     /// cutting it off; a long task keeps running while the conversation goes on.
     public var fullDuplex = true
+    /// Which conversation provider runs voice sessions: Friday's own pipeline ("cascaded", the default) or another one
+    /// registered by the app. Requests that need an action always go through Friday's planner.
+    public var conversationProvider = "cascaded"
     /// During a conversation, remove Friday's own voice from the microphone (macOS voice processing), so the user can
     /// talk over it at a normal level. Not used with headphones, which have no echo.
     public var echoCancellation = true
@@ -102,7 +105,7 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         case speakingRate, speakingVolume, speakResponses, speakTypedResponses, acknowledgementStyle, bargeInEnabled, verifyWakeWord
         case wakeWordVariants, acknowledgeLongTasks, stopWatcherEnabled, secondOpinionEnabled, revision
         case verifyOnlyUncertain, confidentWakeScore, adaptiveEndpointing, quickEndpointSeconds, wakeWordDuringSpeech, audibility, streamOnlineVoice, keepActivationSamples
-        case fullDuplex, echoCancellation, interruptionSensitivity
+        case fullDuplex, echoCancellation, interruptionSensitivity, conversationProvider
     }
 
     public init(from decoder: Decoder) throws {
@@ -141,6 +144,7 @@ public struct VoiceSettings: Codable, Sendable, Hashable {
         streamOnlineVoice = try c.decodeIfPresent(Bool.self, forKey: .streamOnlineVoice) ?? d.streamOnlineVoice
         keepActivationSamples = try c.decodeIfPresent(Bool.self, forKey: .keepActivationSamples) ?? d.keepActivationSamples
         fullDuplex = try c.decodeIfPresent(Bool.self, forKey: .fullDuplex) ?? d.fullDuplex
+        conversationProvider = try c.decodeIfPresent(String.self, forKey: .conversationProvider) ?? d.conversationProvider
         echoCancellation = try c.decodeIfPresent(Bool.self, forKey: .echoCancellation) ?? d.echoCancellation
         interruptionSensitivity = try c.decodeIfPresent(InterruptionSensitivity.self, forKey: .interruptionSensitivity) ?? d.interruptionSensitivity
         let stored = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1

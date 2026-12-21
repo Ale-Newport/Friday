@@ -1,4 +1,5 @@
 import AppKit
+import os
 import Foundation
 import FridayAudio
 import FridayAssistant
@@ -276,6 +277,15 @@ final class AppComposition {
         Task.detached(priority: .utility) { [output, listener] in
             await output.warmUp()
             await listener.warmUp()
+        }
+        // A restart (an update, a crash) does not lose the conversation of the last hour, when the user keeps
+        // conversations (Settings ▸ Privacy). Only words are restored: tool data is never persisted.
+        if let memoryStore, engineSettings.snapshot().saveHistory, engineSettings.snapshot().saveConversations {
+            let turns = (try? await memoryStore.contextTurns(session: "friday", maxAge: 3_600)) ?? []
+            if !turns.isEmpty {
+                await engine.restoreConversation(turns, session: "voice")
+                Logger(subsystem: "com.alejandro.friday", category: "memory").info("restored \(turns.count) turns of the last conversation")
+            }
         }
         if let switchableMicrophone {
             await assistant.setEchoCanceller(VoiceProcessingEchoCanceller(capture: switchableMicrophone, player: output.player))

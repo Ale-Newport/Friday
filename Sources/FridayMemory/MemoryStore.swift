@@ -539,6 +539,24 @@ public actor MemoryStore {
         return rows.compactMap(Self.turn(from:))
     }
 
+    /// The recent exchanges of a stored conversation as engine context, oldest first: each user turn paired with the
+    /// reply that followed it, only those newer than `maxAge` (a conversation from yesterday is not "the current
+    /// one"). Used to start the voice session again after Friday restarts without losing what was just said.
+    public func contextTurns(session: String, maxAge: TimeInterval, limit: Int = 8, now: Date = Date()) throws -> [FridayCore.ConversationTurn] {
+        let rows = try recentTurns(session: session, limit: limit * 2 + 1).filter { now.timeIntervalSince($0.createdAt) <= maxAge }
+        var turns: [FridayCore.ConversationTurn] = []
+        var pending: ConversationTurn?
+        for row in rows {
+            if row.role == "user" {
+                pending = row
+            } else if row.role == "assistant", let user = pending {
+                turns.append(FridayCore.ConversationTurn(text: user.text, results: [], summary: row.text))
+                pending = nil
+            }
+        }
+        return Array(turns.suffix(limit))
+    }
+
     @discardableResult
     public func clearConversation(session: String) throws -> Int {
         try connection.run("DELETE FROM conversation_turns WHERE session_id = ?", [.text(session)])

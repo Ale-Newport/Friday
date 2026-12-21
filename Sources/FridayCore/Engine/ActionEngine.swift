@@ -31,6 +31,8 @@ public actor ActionEngine {
     private var duplicates = DuplicateGuard()
     private var uncertainWrites: [String: Date] = [:]
     private var conversations: [String: [ConversationTurn]] = [:]
+    /// Turns that fell out of a session's window, summarised (see `ConversationDigest`).
+    private var digests: [String: ConversationDigest] = [:]
     private var sessionRevisions: [String: Int] = [:]
     private struct Workflow: Sendable {
         var request: CommandRequest
@@ -45,6 +47,7 @@ public actor ActionEngine {
     public func clearSession(_ session: String) {
         sessionRevisions[session, default: 0] += 1
         conversations[session] = nil
+        digests[session] = nil
         for item in pending.items.values where item.session == session {
             _ = pending.take(token: item.token)
             suspended[item.commandID] = nil
@@ -55,6 +58,7 @@ public actor ActionEngine {
         guard response.status != .cancelled else { return }
         guard settings.rememberSession else {
             conversations[request.session] = nil
+            digests[request.session] = nil
             return
         }
         // Never retain pending confirmations as authority for a subsequent command.
@@ -63,10 +67,33 @@ public actor ActionEngine {
             ConversationTurn(
                 text: String(request.text.prefix(4000)), results: Array(response.results.suffix(20)),
                 summary: String(response.message.prefix(4000))))
-        conversations[request.session] = Array(turns.suffix(8))
-        if conversations.count > 32, let oldest = conversations.keys.sorted().first(where: { $0 != request.session }) {
-            conversations[oldest] = nil
+        keep(turns, session: request.session)
+    }
+
+    private func keep(_ turns: [ConversationTurn], session: String) {
+        let window = 8
+        if turns.count > window {
+            var digest = digests[session] ?? ConversationDigest()
+            for turn in turns.prefix(turns.count - window) { digest.fold(turn) }
+            digests[session] = digest
         }
+        conversations[session] = Array(turns.suffix(window))
+        if conversations.count > 32, let oldest = conversations.keys.sorted().first(where: { $0 != session }) {
+            conversations[oldest] = nil
+            digests[oldest] = nil
+        }
+    }
+
+    /// Starts a session from turns kept elsewhere (Friday's memory, after a restart), oldest first. Turns already in
+    /// the session stay after them. They carry no tool results: those are not persisted.
+    public func restoreConversation(_ turns: [ConversationTurn], session: String) {
+        guard !turns.isEmpty else { return }
+        keep(turns + (conversations[session] ?? []), session: session)
+    }
+
+    /// The session's context as the planner sees it, for diagnostics and tests.
+    public func conversationContext(session: String) -> (turns: [ConversationTurn], earlier: [String]) {
+        (conversations[session] ?? [], digests[session]?.lines ?? [])
     }
 
     public init(
@@ -253,6 +280,7 @@ public actor ActionEngine {
         )
         interpretationRequest.onText = { text in onEvent?(.responseText(commandID: commandID, text: text)) }
         interpretationRequest.conversation = settings.rememberSession ? conversations[request.session] ?? [] : []
+        interpretationRequest.earlierConversation = settings.rememberSession ? digests[request.session]?.lines ?? [] : []
 
         let interpretation: Interpretation
         do {

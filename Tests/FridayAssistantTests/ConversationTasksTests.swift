@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import FridayCore
+import FridaySpeech
 @testable import FridayAssistant
 
 @Suite struct ConversationTasksTests {
@@ -90,5 +92,59 @@ import Testing
         await harness.assistant.runVoiceSession(wakeWordEndPosition: 0)
         #expect(milliseconds(since: started) < 4_000, "the 4 s command was cancelled")
         #expect(harness.tts.spoken.joined(separator: " ") == "Vale, lo dejo.", "answered in the language it was asked in: \(harness.tts.spoken)")
+    }
+}
+
+/// A speech-to-speech provider plugged in through the contract: its turns reach the planner, its voice is held while
+/// Friday works, and what it says about actions is Friday's verified result.
+@Suite(.serialized) struct ConversationProviderBridgeTests {
+    final class FakeSession: RealtimeConversationSession, @unchecked Sendable {
+        let lock = NSLock()
+        var log: [String] = []
+        let events: AsyncStream<ConversationEvent>
+        let continuation: AsyncStream<ConversationEvent>.Continuation
+        var audioSamples = 0
+        init() { (events, continuation) = AsyncStream<ConversationEvent>.makeStream() }
+        func record(_ entry: String) { lock.withLock { log.append(entry) } }
+        func sendAudio(_ samples: [Float]) { lock.withLock { audioSamples += samples.count } }
+        func inject(context: String) async { record("context: " + context) }
+        func holdSpeech(_ hold: Bool) async { record("hold \(hold)") }
+        func say(_ text: String, language: Language) async -> Bool { record("say: " + text); return true }
+        func interrupt() async { record("interrupt") }
+        func end() async { record("end"); continuation.finish() }
+        var metrics: ConversationMetrics { get async { ConversationMetrics() } }
+    }
+
+    struct FakeProvider: RealtimeConversationProvider {
+        let session: FakeSession
+        let id = "fake-s2s"
+        let displayName = "Fake"
+        let capabilities = ConversationCapabilities(fullDuplex: true, speaksOwnReplies: true, toolCalling: false, languages: [.en], backchannels: true, runsLocally: true, contextWindowSeconds: 240)
+        let isBuiltInPipeline = false
+        func availability() async -> EngineAvailability { .available }
+        func startSession(language: Language?) async throws -> any RealtimeConversationSession { session }
+    }
+
+    @Test func actionsGoThroughThePlannerAndOnlyVerifiedResultsAreSpoken() async throws {
+        var settings = SettingsBox.fast()
+        settings.conversationProvider = "fake-s2s"
+        let harness = AssistantHarness(script: [], settings: settings)
+        let session = FakeSession()
+        await harness.assistant.setConversationProviders([FakeProvider(session: session)])
+        harness.speakIntoMicrophone()
+        let run = Task { await harness.assistant.runVoiceSession(wakeWordEndPosition: 0) }
+        session.continuation.yield(.userTurn(text: "hello there", language: .en))   // small talk: the model answers
+        session.continuation.yield(.userTurn(text: "slow 200", language: .en))      // needs Friday
+        session.continuation.yield(.userTurn(text: "thanks, that's all", language: .en))
+        await run.value
+        let log = session.lock.withLock { session.log }
+        #expect(harness.tools.calls.map(\.tool) == ["mock.slow"], "the action ran once, through the engine")
+        let hold = try #require(log.firstIndex(of: "hold true"))
+        let say = try #require(log.firstIndex(of: "say: Slow done."))
+        #expect(hold < say, "the model's voice is held before Friday works: \(log)")
+        #expect(log.contains { $0.hasPrefix("context: ") && $0.contains("mock.slow: completed") })
+        #expect(!log.contains { $0.contains("hello there") && $0.hasPrefix("say") }, "small talk is left to the model")
+        #expect(log.last == "end")
+        #expect(session.lock.withLock { session.audioSamples } > 0, "the microphone reaches the provider")
     }
 }
