@@ -1,0 +1,39 @@
+diff --git a/Sources/PersonaPlex/PersonaPlex.swift b/Sources/PersonaPlex/PersonaPlex.swift
+index 7598aaf..a7c6d49 100644
+--- a/Sources/PersonaPlex/PersonaPlex.swift
++++ b/Sources/PersonaPlex/PersonaPlex.swift
+@@ -15,6 +15,10 @@ public final class PersonaPlexModel: Module {
+     /// Default HuggingFace model ID (4-bit quantized).
+     public static let defaultModelId = "aufklarer/PersonaPlex-7B-MLX-4bit"
+ 
++    /// Called with each text token ("inner monologue") `respondRealtime` samples, on its inference task. Lets a caller
++    /// show what the model is saying (and recognise it as the model's own voice) without decoding audio.
++    public var realtimeTextTokenHandler: (@Sendable (Int32) -> Void)?
++
+     /// 8-bit quantized variant (higher accuracy, larger size).
+     public static let modelId8bit = "aufklarer/PersonaPlex-7B-MLX-8bit"
+ 
+@@ -1184,7 +1188,14 @@ public final class PersonaPlexModel: Module {
+                     for step in prefillLen..<(prefillLen + loopSteps) {
+                         try Task.checkCancellation()
+ 
+-                        // A. Read one mic frame from the ring buffer (zeros on underrun)
++                        // A. Read one mic frame from the ring buffer. Wait (up to 200 ms) for a whole frame to
++                        //    arrive rather than reading silence into the middle of the person's speech when the
++                        //    model runs ahead of real time; zeros only when the microphone really stopped.
++                        var waitedMs = 0
++                        while userAudioBuffer.available < mimiFrameSize && waitedMs < 200 {
++                            try await Task.sleep(nanoseconds: 2_000_000)
++                            waitedMs += 2
++                        }
+                         let micSamples = userAudioBuffer.read(mimiFrameSize)
+                         let micArray = MLXArray(micSamples).reshaped([1, 1, mimiFrameSize])
+ 
+@@ -1273,6 +1284,7 @@ public final class PersonaPlexModel: Module {
+                         let textVal = textToken[0].item(Int32.self)
+                         if step < totalLen { tokenCache[0][step] = textVal }
+                         allTextTokens.append(textVal)
++                        realtimeTextTokenHandler?(textVal)
+ 
+                         let agentArr = agentCodes[0]
+                         var agentCbCodes = [Int32](repeating: 0, count: nQ)

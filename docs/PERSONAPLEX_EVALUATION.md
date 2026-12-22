@@ -3,13 +3,16 @@
 December 2026. Question: can a full-duplex speech-to-speech model (NVIDIA PersonaPlex, or the Kyutai Moshi it is built
 on) replace or sit next to Friday's voice pipeline on an Apple-Silicon Mac, in Spanish and English, with Friday's tools?
 
-Short answer: **not today.** PersonaPlex now runs here (speech-swift, MLX, measured on 22 December 2026): in English it
-answers on topic, in its own voice, within 0.55–0.7 s, and the 4-bit weights keep up with real time for the first
-20–40 seconds of a session. But it **never answered a Spanish question in Spanish** (0 of 7), it has no tool calling,
-and over a three-minute conversation each step slows from ≈ 70 ms to 110–160 ms, so it falls a minute or more behind
-on this Mac as it is normally used. Moshi, measured earlier, is slower and also ignores Spanish. Friday therefore keeps
-its own pipeline, made full duplex with PersonaPlex's ideas (docs/REALTIME_CONVERSATION.md), behind a provider contract
-a future model can plug into (`RealtimeConversationProvider`, `Sources/FridayAssistant/ConversationProvider.swift`).
+Short answer: **as an experimental English voice next to Friday, yes; as Friday's voice, no.** PersonaPlex runs here
+(speech-swift, MLX, measured on 22 December 2026): in English it answers on topic, in its own voice, within 0.55–0.7 s,
+and the 4-bit weights keep up with real time for the first 20–40 seconds of a session on a quiet Mac. But it **never
+answered a Spanish question in Spanish** (0 of 7), it has no tool calling, and over a three-minute conversation each
+step slows from ≈ 70 ms to 110–160 ms, so on a busy Mac it falls behind. Moshi, measured earlier, is slower and also
+ignores Spanish. Friday therefore keeps its own pipeline, made full duplex with PersonaPlex's ideas
+(docs/REALTIME_CONVERSATION.md), and offers PersonaPlex as an **optional, experimental, English-only engine that is off
+by default** (Settings ▸ Voice ▸ Conversation engine; [below](#the-experimental-engine-in-friday)): it hears the whole
+conversation and may answer small talk in English in its own voice, while every request, every question about the
+person's things and everything in Spanish stays with Friday's planner, tools and voice.
 
 Hardware: MacBook Pro M2 Max, 64 GB unified memory, macOS 27.2.1.
 
@@ -165,15 +168,15 @@ an English and a Spanish request about Barcelona read by a TTS voice. No other h
 | Idle cost | GPU busy while a session is open | GPU 67–78 % while open | Same | Wake word only (docs/PERFORMANCE.md) |
 | Licence | CC-BY-4.0 | CC-BY-NC-4.0 (NVIDIA Open Model License upstream) | Same | — |
 
-**PersonaPlex is not integrated as a conversation provider.** It fails the provider contract's rules for this user: it
-cannot be offered for Spanish sessions, it cannot carry a conversation in real time on this Mac while the user's other
-models run, and it cannot act — Friday would hold its voice for every request that needs a tool. An English-only
-small-talk mode that falls behind after half a minute would add MLX, speech-swift and a Metal build step to the app
-for little use. What would change the decision, and how to check it again:
+**PersonaPlex is not Friday's voice.** It fails the provider contract's rules for this user as the main engine: it
+cannot be offered for Spanish, it cannot carry a conversation in real time on this Mac while the user's other models
+run, and it cannot act. What it can do — English small talk, in a natural full-duplex voice — Friday offers as an
+experimental engine (next section), at the user's request, with every limit above enforced by Friday rather than
+promised by the model. What would make it more than that, and how to check it again:
 
 * a full-duplex model that speaks Spanish (none measured so far), or
-* speech-swift with bounded caches (items 2 and 3 above) keeping the step under 80 ms for a whole conversation — re-run
-  the three-minute session below and compare the last quarter with 80 ms.
+* a step under 80 ms for a whole conversation on a busy Mac — re-run the three-minute session below (the window patch
+  bounds the cost at ≈ 105 ms here; speech-swift's Mimi decoder cache still grows).
 
 What Friday took from PersonaPlex instead:
 
@@ -186,15 +189,55 @@ What Friday took from PersonaPlex instead:
 * **The context problem, solved outside the model**: PersonaPlex's cost and memory grow with the conversation; Friday
   keeps the conversation in a bounded digest plus FridayMemory, so a restart or a long call loses nothing relevant.
 
+## The experimental engine in Friday
+
+Added on 22 December 2026, at the user's request ("Añádelo"), off by default.
+
+**How it runs.** MLX and speech-swift never enter Friday.app's own build: PersonaPlex runs in a separate helper,
+`friday-personaplex` (Helpers/PersonaPlex), built by `make personaplex` from speech-swift at a pinned commit
+(Vendor/PersonaPlex/personaplex.lock) with two patches of Friday's (Helpers/PersonaPlex/patches): a bounded context —
+the voice and persona prompts plus the last 20 s, so a long conversation does not get slower and slower — and a live
+loop that waits for a whole microphone frame and reports the model's text. Friday talks to it over stdin/stdout
+(16 kHz microphone in, 24 kHz voice and JSON events out); the helper opens no audio device and exits when Friday does.
+It starts when a conversation begins, keeps the model loaded for 3 minutes after the last one, then stops and gives back
+its memory: nothing of it runs while Friday waits for the wake word. When it falls more than 0.5 s behind it skips ahead
+(real time over completeness: Friday's own recogniser still hears every word); five seconds at under half real time and
+it is stopped for that conversation.
+
+**What it is allowed to do** (`Sources/FridayAssistant/ProviderVoice.swift`). Its capabilities say what it really does:
+English only, no transcript of the person, no tools, its voice delivered as audio. So Friday's own listener still decides
+every turn and hears every word, and gives the model a turn only when it is small talk in English, nothing awaits an
+answer, no task is running, and Friday's echo canceller is on (or headphones are in use). The model's voice is held the
+rest of the time; for its turns it is released from the end of the person's words (it has usually started answering by
+the time Friday has the transcript), played through Friday's own output — the echo canceller's reference, at Friday's
+volume, with music lowered — and stopped the moment the person talks. If it has not begun within 2 s of the person's
+last word, Friday answers instead. Requests, corrections, questions about the person's data and anything in Spanish
+are Friday's, in Friday's voice, through the planner and the ActionEngine, exactly as without it: the model never
+speaks for an action.
+
+**Installing it.** Settings ▸ Voice shows the model's size (5.4 GB, CC-BY-NC-4.0) before anything is fetched; when a
+complete copy is already on the Mac (the Hugging Face cache) it is linked file by file instead of downloaded again.
+Removing it removes Friday's links or copy, never another tool's download.
+
+**Measured from Friday's side** (22 December 2026, files only, nothing played; `PersonaPlexEndToEndTests` and the
+driver in the re-run section). The helper loads the 4-bit model in 0.7–2.7 s and holds 6.8 GB ready, 8.1–8.3 GB during
+a conversation. The Mac was busy with the user's other work at the time (four `node` processes near 95 % CPU each, the
+GPU 52 % busy before PersonaPlex started), and every step took 112–149 ms against the 80 ms budget; the earlier
+benchmark run on the same file at the same moment measured the same (p50 113 ms), so the helper adds no cost of its
+own — the Mac's load decides. Skipping ahead kept its replies on time: one question («a quick sleep tip?») was answered
+on topic, the other only with «Hello» (it skipped part of the question). On a busy Mac, then, expect Friday to answer
+most turns itself; on a quiet one, the earlier live figures (62–82 ms per step) apply.
+
 ## Plugging in a speech-to-speech model later
 
 `RealtimeConversationProvider` (and its `RealtimeConversationSession`) is the seam. A provider declares what it really
-does (`ConversationCapabilities`: full duplex, own voice, tool calling, languages, backchannels, local, context window),
-receives Friday's 16 kHz echo-cancelled audio, and reports turns as events. Friday keeps control of everything that is
-not small talk: when a turn needs an action, the provider's voice is held (`holdSpeech(true)`) so it cannot claim a
-result, the planner runs the tools, and the verified answer is spoken through the provider (`say`). A model that ignores
-the hold or cannot speak Spanish is not offered for Spanish sessions. Settings ▸ Voice ▸ Conversation engine lists what
-is registered; today that is only Friday's own pipeline.
+does (`ConversationCapabilities`: full duplex, own voice, tool calling, languages, backchannels, local, context window,
+whether it transcribes the person, whether it hands its voice to Friday as audio), receives Friday's 16 kHz
+echo-cancelled audio, and reports events. A provider that transcribes reports turns, and Friday holds its voice
+(`holdSpeech(true)`) for every turn that needs an action, runs the planner, and has the provider say the verified answer
+(`say`). A provider that does not (PersonaPlex) joins Friday's own session as above. Either way a turn in a language it
+does not speak is Friday's. Settings ▸ Voice ▸ Conversation engine lists what is registered: Friday's own pipeline,
+and PersonaPlex when its helper was built.
 
 ## Re-running the measurements
 
@@ -217,3 +260,11 @@ QWEN3_CACHE_DIR=<cache> .build/release/ppbench <cache>/qwen3-speech/models/aufkl
 `offline` instead of `realtime` gives the whole-clip mode; `PP_VOICE` picks a voice, `PP_TAIL_S` the silence after the
 clip. The sliding window needs `sliding-window.patch` applied to the speech-swift checkout, then `PP_WINDOW=250
 PP_PIN=83`.
+
+Friday's helper, from a WAV file, through Friday's own code (Process, wire format, events; nothing is played):
+
+```bash
+make personaplex                                     # builds Vendor/PersonaPlex/bin/friday-personaplex
+FRIDAY_PERSONAPLEX_E2E=<cache root with qwen3-speech/models/aufklarer/PersonaPlex-7B-MLX-4bit> \
+FRIDAY_PERSONAPLEX_WAV=question.wav swift test --filter PersonaPlexEndToEnd
+```

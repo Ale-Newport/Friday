@@ -1,0 +1,7 @@
+# soniqo/speech-swift (Apache-2.0) — runs NVIDIA PersonaPlex on MLX for Friday's experimental English conversation
+# engine (docs/PERSONAPLEX_EVALUATION.md). Scripts/build-personaplex.sh fetches exactly this commit, checks it, applies
+# Helpers/PersonaPlex/patches in order, and builds Helpers/PersonaPlex into Vendor/PersonaPlex/bin.
+REPO https://github.com/soniqo/speech-swift
+COMMIT e2fbb6d3de66ab5cb60440608ce1567e12778e87
+# The weights are not built in: Settings ▸ Voice installs them (≈ 5.4 GB, CC-BY-NC-4.0) or links an existing download.
+MODEL aufklarer/PersonaPlex-7B-MLX-4bit

@@ -56,6 +56,7 @@ let package = Package(
         .library(name: "FridayBrowser", targets: ["FridayBrowser"]),
         .library(name: "FridaySidecar", targets: ["FridaySidecar"]),
         .library(name: "FridayAssistant", targets: ["FridayAssistant"]),
+        .library(name: "PersonaPlexBackend", targets: ["PersonaPlexBackend"]),
     ],
     targets: [
         // MARK: Wake word (from Speech, unchanged apart from module names)
@@ -101,6 +102,9 @@ let package = Package(
                 "FridayCore", "FridayInterpreter", "FridayIntegrations", "FridayIntelligence", "FridaySpeech",
                 "FridayBrowser", "FridaySidecar", "WakeWordKit", "FridayAudio", "WakeWordCore",
             ]),
+        // PersonaPlex (experimental, English only): a conversation provider that drives the friday-personaplex helper
+        // process (Helpers/PersonaPlex, built by `make personaplex`). MLX stays in the helper, never in FridayKit.
+        .target(name: "PersonaPlexBackend", dependencies: ["FridayAssistant", "FridaySpeech", "FridayCore"]),
 
         // MARK: Tests
         .testTarget(name: "WakeWordKitTests", dependencies: ["WakeWordKit"]),
@@ -126,6 +130,7 @@ let package = Package(
         .testTarget(name: "FridayComputerTests", dependencies: ["FridayComputer", "FridayCore"]),
         .testTarget(name: "FridayBrowserTests", dependencies: ["FridayBrowser", "FridaySidecar", "FridayCore"]),
         .testTarget(name: "FridayAssistantTests", dependencies: ["FridayAssistant"]),
+        .testTarget(name: "PersonaPlexBackendTests", dependencies: ["PersonaPlexBackend", "FridayAssistant", "FridaySpeech", "FridayCore"]),
     ],
     swiftLanguageModes: [.v6]
 )

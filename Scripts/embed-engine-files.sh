@@ -111,6 +111,19 @@ elif [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then
   echo "note: Vendor/Obscura/obscura not found — run Scripts/fetch-obscura.sh to embed the browser engine (otherwise Friday downloads the pinned build on first use)."
 fi
 
+# --- PersonaPlex helper (optional, experimental; Release — the Debug app runs Vendor/PersonaPlex/bin in place) -------
+# Only when it was built (Scripts/build-personaplex.sh): the helper and MLX's Metal kernels, which MLX looks for in
+# Resources/ beside the executable. The model is never embedded: the person installs it from Settings.
+PERSONAPLEX="${SRCROOT}/Vendor/PersonaPlex/bin"
+if [[ "${CONFIGURATION:-Debug}" == "Release" && -x "${PERSONAPLEX}/friday-personaplex" && -f "${PERSONAPLEX}/Resources/mlx.metallib" ]]; then
+  mkdir -p "${APP}/Contents/Resources/PersonaPlex/Resources"
+  cp -f "${PERSONAPLEX}/friday-personaplex" "${APP}/Contents/Resources/PersonaPlex/friday-personaplex"
+  cp -f "${PERSONAPLEX}/Resources/mlx.metallib" "${APP}/Contents/Resources/PersonaPlex/Resources/mlx.metallib"
+  cp -f "${PERSONAPLEX}/speech-swift-LICENSE" "${APP}/Contents/Resources/PersonaPlex/speech-swift-LICENSE"
+  sign "${APP}/Contents/Resources/PersonaPlex/friday-personaplex"
+  echo "Embedded the PersonaPlex helper (speech-swift $(cat "${PERSONAPLEX}/COMMIT" 2>/dev/null))"
+fi
+
 # --- Browser sidecar (packaged PyInstaller build, Release) ---------------------------------------------------------
 SIDECAR_DIST="${SRCROOT}/Sidecar/dist/jarvis-backend"
 if [[ "${CONFIGURATION:-Debug}" == "Release" && -x "${SIDECAR_DIST}/jarvis-backend" ]]; then

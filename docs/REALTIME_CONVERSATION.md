@@ -4,8 +4,9 @@ How Friday holds a conversation instead of a question-and-answer exchange: it li
 corrections in the middle of a task, and decides when you have finished speaking from how you speak, not from a fixed
 silence. December 2026.
 
-Speech-to-speech models (PersonaPlex, Moshi) were measured first and are not used; docs/PERSONAPLEX_EVALUATION.md says
-why. What Friday runs is its own pipeline, rebuilt around their ideas:
+Speech-to-speech models (PersonaPlex, Moshi) were measured first; neither can be Friday's voice (docs/PERSONAPLEX_EVALUATION.md
+says why), and PersonaPlex is offered only as an experimental, English-only small-talk voice, off by default (below).
+What Friday runs is its own pipeline, rebuilt around their ideas:
 
 ```text
                  microphone
@@ -144,6 +145,14 @@ A provider declares its real capabilities (`ConversationCapabilities`); one with
 speech-to-speech model today — never runs tools: Friday holds its voice while the planner acts and then has it say the
 verified result. A provider that fails mid-session reports `.failed` and Friday's own pipeline takes the next turn.
 
+A speech-to-speech model that does not transcribe the person — PersonaPlex, the one registered today (experimental,
+English only, off by default; `make personaplex`, then Settings ▸ Voice) — joins Friday's own session instead
+(`ProviderVoice`): it hears the whole conversation, but Friday's listener decides every turn. The model's voice is held
+unless the turn is English small talk with nothing pending or running and the echo canceller on; then it is released
+from the end of the person's words, played through Friday's output (the canceller's reference) and stopped when the
+person talks, and Friday answers itself if the model has not begun within 2 s. Everything else is Friday's, with its
+own voice and tools.
+
 ## Tests
 
 | What | Where | Runs |
@@ -152,6 +161,8 @@ verified result. A provider that fails mid-session reports `.failed` and Friday'
 | Pause/resume/hold over a reply, echo discarded, barge-in thresholds | `FullDuplexTests`, `EchoTests`, `VoiceResponseTests` | `swift test` (CI) |
 | Turn-taking word rules on the brief's phrases; Smart Turn feature parity with the reference implementation | `TurnTakingTests`, `SmartTurnTests` | `swift test` (CI) |
 | A provider that holds its voice while Friday acts, then speaks the verified result | `ConversationTasksTests` (fake speech-to-speech provider) | `swift test` (CI) |
+| A speech-to-speech voice released only for its turns: from the end of the person's words, stopped when they talk, given back after 2 s of silence; Spanish and requests stay Friday's | `ProviderVoiceTests` (gate, recorded output, routing) | `swift test` (CI) |
+| PersonaPlex's helper: wire format, linking an existing download, not offered without its helper; the real model on a WAV file | `PersonaPlexBackendTests`; `PersonaPlexEndToEndTests` (opt-in) | `swift test` (CI); opt-in with the model |
 | Twelve spoken conversations from the brief (weather + umbrella, flights corrected twice, music + volume, calendar follow-up, hotels while converting francs, espera/continúa, olvídalo one of two, date correction, hesitation, code-switching, English chain, "no era para ti") | `Tests/Conversations/battery.json`, run by `Scripts/conversation-battery.sh` | With the app running and sound on; timelines in `build/conversations/` |
 
 The spoken battery was not run in this round: Friday answers aloud, and the session ran with the sound muted at the

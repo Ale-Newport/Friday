@@ -624,6 +624,60 @@ final class AppModel {
         recognizers = await composition.listener.availableRecognizers()
         voices = await composition.output.voices(engineID: voice.ttsEngineID)
         conversationProviders = await composition.assistant.availableConversationProviders.map { ($0.id, $0.displayName) }
+        await refreshConversationEngine()
+    }
+
+    // MARK: Conversation engine (Settings ▸ Voice)
+
+    /// What the chosen engine says about itself, and its own model when it is installed on demand.
+    private(set) var conversationEngineSummary: LocalizedText?
+    private(set) var conversationModelState: ConversationModelState?
+    /// 0…1 while the model is being installed.
+    private(set) var conversationModelProgress: Double?
+
+    private func chosenConversationEngine() async -> (any RealtimeConversationProvider)? {
+        let providers = await composition.assistant.availableConversationProviders
+        return providers.first { $0.id == voice.conversationProvider } ?? providers.first
+    }
+
+    func refreshConversationEngine() async {
+        let chosen = await chosenConversationEngine()
+        conversationEngineSummary = chosen?.summary
+        if let installable = chosen as? any InstallableConversationProvider {
+            conversationModelState = await installable.installState()
+        } else {
+            conversationModelState = nil
+        }
+    }
+
+    /// Installs the chosen engine's model: on the person's click only, after Settings showed its size.
+    func installConversationModel() {
+        guard conversationModelProgress == nil else { return }
+        conversationModelProgress = 0
+        Task {
+            if let installable = await chosenConversationEngine() as? any InstallableConversationProvider {
+                do {
+                    try await installable.install { fraction in
+                        Task { @MainActor in if self.conversationModelProgress != nil { self.conversationModelProgress = fraction } }
+                    }
+                } catch {
+                    notice = t("Could not install the model: ", "No se pudo instalar el modelo: ") + error.localizedDescription
+                }
+            }
+            conversationModelProgress = nil
+            await refreshConversationEngine()
+        }
+    }
+
+    func removeConversationModel() {
+        Task {
+            if let installable = await chosenConversationEngine() as? any InstallableConversationProvider {
+                do { try await installable.uninstall() } catch {
+                    notice = t("Could not remove the model: ", "No se pudo quitar el modelo: ") + error.localizedDescription
+                }
+            }
+            await refreshConversationEngine()
+        }
     }
 
     // MARK: Learning from kept activations

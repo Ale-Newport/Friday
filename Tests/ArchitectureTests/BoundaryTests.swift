@@ -46,6 +46,11 @@ struct ArchitectureBoundaryTests {
             module: "SmartTurnBackend", nativeModule: "COnnxRuntime",
             vocabulary: [("onnx runtime C API", /\bcort_[a-z]/), ("OrtApi", /\bOrtApi\b/)]
         ),
+        // PersonaPlex (experimental conversation provider): drives its own helper process, so it has no native module.
+        Backend(
+            module: "PersonaPlexBackend", nativeModule: nil,
+            vocabulary: [("personaplex", /(?i)personaplex/)]
+        ),
     ]
 
     /// The backend modules that own `nativeModule`.
@@ -266,6 +271,7 @@ struct ArchitectureBoundaryTests {
         "Sources/FridaySpeech/": ["Foundation", "AVFoundation", "Speech", "NaturalLanguage", "os", "CoreAudio", "AudioToolbox", "CoreServices", "Accelerate", "FridayCore", "WakeWordKit"],
         "Sources/SherpaOnnxSpeech/": ["Foundation", "os", "CSherpaOnnx", "FridaySpeech", "FridayCore"],
         "Sources/SmartTurnBackend/": ["Foundation", "Accelerate", "COnnxRuntime", "FridaySpeech", "FridayCore"],
+        "Sources/PersonaPlexBackend/": ["Foundation", "os", "FridayAssistant", "FridaySpeech", "FridayCore"],
     ]
 
     @Test func everyModuleImportsOnlyWhatItsLayerAllows() {

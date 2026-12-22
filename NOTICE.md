@@ -48,6 +48,12 @@ Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). 
   CDLA-Permissive-2.0, IJG); their source is the project's `v0.2.9` tag.
 * **edge-tts** (LGPL-3.0; one file MIT) — the online neural voices in the sidecar. The release app ships it as plain,
   replaceable `.py` files.
+* Optional, only when built with `make personaplex`: the `friday-personaplex` helper (Helpers/PersonaPlex) is built
+  from **speech-swift** (Apache-2.0, github.com/soniqo/speech-swift at the commit in Vendor/PersonaPlex/personaplex.lock,
+  with Friday's patches in Helpers/PersonaPlex/patches) and **MLX Swift** (MIT); a Release app built after it embeds the
+  helper, MLX's Metal kernels and speech-swift's licence. The PersonaPlex model it runs is never shipped: the person
+  installs `aufklarer/PersonaPlex-7B-MLX-4bit` (CC-BY-NC-4.0 — non-commercial; converted from NVIDIA's
+  `nvidia/personaplex-7b-v1`, NVIDIA Open Model License) from Settings, or links a copy they already downloaded.
 * Measurement tools only, not part of the app: `Tools/SpeechToSpeech/PersonaPlexBench` builds against
   **speech-swift** (Apache-2.0, github.com/soniqo/speech-swift at a fixed commit) and MLX Swift (MIT), and loads the
   PersonaPlex MLX weights `aufklarer/PersonaPlex-7B-MLX-4bit`/`-8bit` (CC-BY-NC-4.0; converted from NVIDIA's

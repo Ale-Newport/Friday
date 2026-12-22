@@ -25,9 +25,13 @@ Each item names the technical cause. "Platform" means Apple exposes no supported
 * **Babble** — someone else talking over your "Jarvis" — is the hardest condition (≈ 63 % heard).
 * **Changing the wake word** needs a keyword spelling the model's phoneme set can express; "Jarvis" ships with four
   spellings. Other words work by editing the keyword file (Settings ▸ General explains); accuracy is not guaranteed.
-* **No speech-to-speech model**: PersonaPlex runs here (MLX) and answers well in English, but it never answered in
-  Spanish, has no tool calling and falls behind real time after 20–40 s of conversation on this Mac; Moshi is slower
-  still (docs/PERSONAPLEX_EVALUATION.md). Friday's own pipeline provides the full-duplex behaviour.
+* **PersonaPlex is an experimental English voice only**: it runs here (MLX, in its own helper) and answers well in
+  English, but it never answered in Spanish, has no tool calling, and on a busy Mac each step takes longer than real
+  time (112–149 ms per 80 ms frame while other AI work ran), so it skips ahead and Friday answers most turns itself.
+  It is off by default; it gets only English small talk, and only with echo cancellation on or headphones. It needs
+  `make personaplex` (Xcode's Metal Toolchain), a 5.4 GB model under a non-commercial licence, and ≈ 8 GB of memory and
+  the GPU while a conversation is open. It has not been heard live yet. Moshi is slower still
+  (docs/PERSONAPLEX_EVALUATION.md). Friday's own pipeline provides the full-duplex behaviour.
 * **Language identification is per utterance, not per word**: Apple's `SpeechTranscriber` is one locale per
   transcriber. Friday runs an English and a Spanish transcriber on the same audio and keeps the better hypothesis, so
   code-switched sentences come back mostly right from the dominant language's lane, but a single foreign word may be

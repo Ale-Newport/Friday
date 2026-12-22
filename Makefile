@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 DERIVED = build/DerivedData
 
-.PHONY: help bootstrap project test test-sidecar app run release install package-sidecar bench measure clean
+.PHONY: help bootstrap project test test-sidecar app run release install package-sidecar personaplex bench measure clean
 
 help:
 	@echo "make bootstrap       fetch the speech library + models and the Obscura browser (checksum-verified), set up the Python sidecar, generate Friday.xcodeproj"
@@ -12,6 +12,7 @@ help:
 	@echo "make run             build and launch Friday.app (Debug; uses Sidecar/.venv for the browser agent)"
 	@echo "make release         build a Release Friday.app (embeds the packaged sidecar when Sidecar/dist exists)"
 	@echo "make package-sidecar package the Python sidecar with PyInstaller for the Release app"
+	@echo "make personaplex     build the optional PersonaPlex helper (experimental English conversation engine; needs Xcode's Metal Toolchain)"
 	@echo "make install         copy the Release app to /Applications"
 	@echo "make bench           build the friday-bench measurement tool (Release)"
 	@echo "make measure         measure the Release app's idle cost with Scripts/measure-app.sh (needs make release + make bench)"
@@ -44,6 +45,9 @@ release: project
 
 package-sidecar:
 	Scripts/package-sidecar.sh
+
+personaplex:
+	Scripts/build-personaplex.sh
 
 install: release
 	ditto $(DERIVED)/Build/Products/Release/Friday.app /Applications/Friday.app

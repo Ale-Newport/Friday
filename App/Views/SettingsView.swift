@@ -155,6 +155,47 @@ struct HotKeyRecorder: View {
     }
 }
 
+/// The chosen conversation engine's own model, when it is installed on demand: its size before anything is fetched,
+/// the install's progress, and removing it.
+struct ConversationModelRow: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmingRemoval = false
+
+    var body: some View {
+        switch model.conversationModelState {
+        case .installed(let bytes)?:
+            HStack {
+                Label(model.t("Model installed", "Modelo instalado") + " · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file),
+                      systemImage: "checkmark.circle")
+                Spacer()
+                Button(model.t("Remove…", "Eliminar…"), role: .destructive) { confirmingRemoval = true }
+            }
+            .confirmationDialog(model.t("Remove the model from Friday?", "¿Quitar el modelo de Friday?"), isPresented: $confirmingRemoval) {
+                Button(model.t("Remove", "Eliminar"), role: .destructive) { model.removeConversationModel() }
+            } message: {
+                Text(model.t("Friday goes back to its own pipeline. A copy that another tool downloaded stays where it is.",
+                             "Friday vuelve a su cadena propia. Una copia descargada por otra herramienta se queda donde está."))
+            }
+        case .notInstalled(let size, let alreadyOnThisMac)?:
+            if let progress = model.conversationModelProgress {
+                ProgressView(value: progress) { Text(model.t("Installing the model…", "Instalando el modelo…")) }
+            } else if alreadyOnThisMac {
+                Button(model.t("Use the copy already on this Mac (no download)", "Usar la copia que ya hay en este Mac (sin descargar)")) {
+                    model.installConversationModel()
+                }
+            } else {
+                Button(model.t("Download the model (", "Descargar el modelo (") + ByteCountFormatter.string(fromByteCount: size, countStyle: .file) + ")") {
+                    model.installConversationModel()
+                }
+            }
+        case .cannotInstall(let why)?:
+            Text(model.t(why.en, why.es)).font(.caption).foregroundStyle(.secondary)
+        case nil:
+            EmptyView()
+        }
+    }
+}
+
 struct VoiceSettingsView: View {
     @Environment(AppModel.self) private var model
     var body: some View {
@@ -177,10 +218,12 @@ struct VoiceSettingsView: View {
                 Picker(model.t("Conversation engine", "Motor de conversación"), selection: model.voiceBinding(\.conversationProvider)) {
                     ForEach(model.conversationProviders, id: \.id) { provider in Text(provider.name).tag(provider.id) }
                 }
-                Text(model.t("Friday's own pipeline: local wake word, end-of-turn model and echo cancellation, with the planner for every action. Speech-to-speech models (Moshi, PersonaPlex) were measured on this Mac and are not offered: too slow for real time, English only, and without tools (docs/PERSONAPLEX_EVALUATION.md).",
-                             "La cadena propia de Friday: palabra de activación local, modelo de fin de turno y cancelación de eco, con el planificador para cada acción. Los modelos voz a voz (Moshi, PersonaPlex) se midieron en este Mac y no se ofrecen: más lentos que el tiempo real, solo en inglés y sin herramientas (docs/PERSONAPLEX_EVALUATION.md)."))
-                    .font(.caption).foregroundStyle(.secondary)
+                if let summary = model.conversationEngineSummary {
+                    Text(model.t(summary.en, summary.es)).font(.caption).foregroundStyle(.secondary)
+                }
+                ConversationModelRow()
             }
+            .task(id: model.voice.conversationProvider) { await model.refreshConversationEngine() }
             Section(model.t("Listening", "Escucha")) {
                 Picker(model.t("Speech recognition", "Reconocimiento de voz"), selection: model.voiceBinding(\.recognizerID)) {
                     ForEach(model.recognizers, id: \.id) { engine in Text(engine.name + (engine.availability.isAvailable ? "" : " (unavailable)")).tag(engine.id) }

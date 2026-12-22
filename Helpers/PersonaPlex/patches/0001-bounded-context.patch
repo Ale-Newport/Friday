@@ -1,0 +1,37 @@
+diff --git a/Sources/PersonaPlex/TemporalTransformer.swift b/Sources/PersonaPlex/TemporalTransformer.swift
+index 9cb3cb8..f9f4665 100644
+--- a/Sources/PersonaPlex/TemporalTransformer.swift
++++ b/Sources/PersonaPlex/TemporalTransformer.swift
+@@ -332,6 +332,9 @@ public final class TemporalTransformer: Module {
+     ///   - hidden: [B, 1, dim] pre-computed embedding sum
+     ///   - offset: RoPE position offset
+     /// - Returns: (normedHidden [B, 1, dim], textLogits [B, 1, textCard])
++    static let slidingWindow: Int? = ProcessInfo.processInfo.environment["PP_WINDOW"].flatMap(Int.init)
++    static let pinnedFrames: Int = ProcessInfo.processInfo.environment["PP_PIN"].flatMap(Int.init) ?? 0
++
+     public func executeStep(hidden: MLXArray, offset: Int) -> (MLXArray, MLXArray) {
+         guard let compiled = compiledStep else {
+             // Fallback: uncompiled path through layers
+@@ -367,7 +370,21 @@ public final class TemporalTransformer: Module {
+ 
+         // Update KVCache objects from compiled output
+         for i in 0..<cfg.numLayers {
+-            cache[i].replaceArrays(keys: out[2 + i * 2], values: out[3 + i * 2])
++            var k = out[2 + i * 2], v = out[3 + i * 2]
++            // Experiment (Friday benchmark): keep only the last PP_WINDOW frames, so a step's cost stops growing.
++            // RoPE positions come from `offset`, so dropping the oldest keys keeps relative positions intact.
++            // PP_PIN frames at the start (voice and persona prompt) stay, as PersonaPlex's --pin-system-prompt does.
++            if let window = Self.slidingWindow, k.shape[2] > window + Self.pinnedFrames {
++                let n = k.shape[2], pin = Self.pinnedFrames
++                if pin > 0 {
++                    k = concatenated([k[0..., 0..., 0..<pin, 0...], k[0..., 0..., (n - window)..<n, 0...]], axis: 2)
++                    v = concatenated([v[0..., 0..., 0..<pin, 0...], v[0..., 0..., (n - window)..<n, 0...]], axis: 2)
++                } else {
++                    k = k[0..., 0..., (n - window)..<n, 0...]
++                    v = v[0..., 0..., (n - window)..<n, 0...]
++                }
++            }
++            cache[i].replaceArrays(keys: k, values: v)
+         }
+ 
+         return (out[0], out[1])

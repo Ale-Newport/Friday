@@ -84,6 +84,8 @@ targets:
         product: FridaySidecar
       - package: FridayKit
         product: FridayAssistant
+      - package: FridayKit
+        product: PersonaPlexBackend
       - target: fridayctl
         embed: true
         codeSign: true

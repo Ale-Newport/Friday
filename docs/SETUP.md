@@ -20,6 +20,12 @@ identity (`security find-identity -v -p codesigning`) for a stable identity; you
 **Release.** `make package-sidecar && make release && make install` embeds the PyInstaller-built sidecar in
 `Friday.app/Contents/Resources/backend` and copies the app to /Applications (needed for Open at Login).
 
+**PersonaPlex (optional, experimental, English only).** `make personaplex` builds the helper that runs NVIDIA's
+full-duplex speech model on the GPU (needs Xcode's Metal Toolchain: `xcodebuild -downloadComponent MetalToolchain`;
+≈ 2 GB of build files; a Release build afterwards embeds it). Then Settings ▸ Voice ▸ Conversation engine offers it;
+its model (5.4 GB, non-commercial licence) is installed from there — or linked, when the Hugging Face cache already
+has it. It answers only English small talk; everything else stays Friday's (docs/PERSONAPLEX_EVALUATION.md).
+
 ## 2. First launch
 
 1. macOS asks for the **Microphone**: allow it. The menu-bar icon shows a waveform while Friday listens.

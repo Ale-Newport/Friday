@@ -24,7 +24,7 @@ public actor Assistant {
     let settings: @Sendable () -> VoiceSettings
     private let onTurn: (@Sendable (String, String, Language?) async -> Void)?
 
-    private var snapshot = AssistantSnapshot()
+    var snapshot = AssistantSnapshot()
     private var observers: [UUID: @Sendable (AssistantSnapshot) -> Void] = [:]
     /// Commands in flight, by command id. They run one at a time (`queueTail`); a newer command of the same
     /// session supersedes the running one, a command of another session (scheduler, chat while a voice command
@@ -71,6 +71,15 @@ public actor Assistant {
     private func beginEchoCancellation() {
         guard let echoCanceller, settings().echoCancellation, echoCancellationStart == nil else { return }
         echoCancellationStart = Task.detached(priority: .userInitiated) { await echoCanceller.begin() }
+    }
+
+    /// Whether Friday's output is kept out of the microphone now — echo cancellation running, or headphones —
+    /// waiting for the switch when it is under way.
+    func echoFreeOutput() async -> Bool {
+        beginEchoCancellation()
+        guard let start = echoCancellationStart else { return false }
+        let state = await start.value
+        return state == .active || state == .notNeeded
     }
 
     private func endEchoCancellation() {
@@ -606,10 +615,20 @@ public actor Assistant {
         latency.wakeToListenMs = milliseconds(activatedAt.duration(to: clock.now))
         latency.listeningAt = Date().timeIntervalSince1970
         // Another conversation provider (Settings ▸ Voice): it runs the session; Friday's planner still does the work.
+        // A speech-to-speech model that does not transcribe (PersonaPlex) instead joins Friday's own session: it hears
+        // everything and may answer small talk in its voice, and Friday keeps every other turn.
+        var companion: ProviderVoice?
         if let provider = await externalProvider(id: settings.conversationProvider) {
-            if await runProviderSession(provider, from: startPosition, language: nil) { return }
-            Self.logger.info("conversation provider unavailable; using Friday's own pipeline")
+            if !provider.capabilities.transcribesUser {
+                companion = await startProviderVoice(provider, from: startPosition)
+            } else if await runProviderSession(provider, from: startPosition, language: nil) {
+                return
+            } else {
+                Self.logger.info("conversation provider unavailable; using Friday's own pipeline")
+            }
         }
+        let voice = companion
+        defer { if let voice { Task { await voice.end() } } }
         /// A turn heard while Friday was speaking (full duplex): handled next, without listening for it again.
         var heardOver: UtteranceCapture?
         while !Task.isCancelled {
@@ -636,11 +655,18 @@ public actor Assistant {
                     isComplete: { Assistant.isCompleteShortCommand($0) }
                 ) { partial in
                     Task { await me.setPhase(.listening(partial: partial)) }
+                    // The person talks: the model's voice stops at once (its turn is over).
+                    if let voice { Task { await voice.personSpoke(partial) } }
                 }
             }
             let turn: TurnOutcome
             switch outcome {
             case .silence:
+                // The conversation model is still talking (a reply longer than the follow-up window): not silence.
+                if let voice, await voice.isSpeaking {
+                    startPosition = listener.recorder.position
+                    continue
+                }
                 // Work still running for this conversation keeps it open (up to two minutes of quiet), so its result
                 // is said when it arrives instead of after the next wake word.
                 if !announcements.isEmpty || (adoptedJobs > 0 && quietWhileWorking < 120) {
@@ -677,7 +703,8 @@ public actor Assistant {
                 await output.speak(reason.resolved(language), language: language)
                 return
             case .utterance(let capture):
-                if snapshot.inConversation, Self.isEcho(capture.text, of: lastSpokenReply) {
+                let modelSaid = await voice?.heardText ?? ""
+                if snapshot.inConversation, Self.isEcho(capture.text, of: lastSpokenReply) || Self.isEcho(capture.text, of: modelSaid) {
                     Self.logger.info("ignored an echo of Friday's own speech")
                     startPosition = listener.recorder.position
                     continue
@@ -694,7 +721,11 @@ public actor Assistant {
                 if let heard = capture.language { language = heard }
                 // From the first reply on, Friday may be talked over: remove its own voice from the microphone.
                 if settings.fullDuplex || settings.bargeInEnabled { beginEchoCancellation() }
-                turn = await process(capture, latency: &latency, clock: clock)
+                if let voice, await answeredByProviderVoice(voice, capture: capture) {
+                    turn = .listenAgain(from: nil, required: true)
+                } else {
+                    turn = await process(capture, latency: &latency, clock: clock)
+                }
             }
             reprompted = false
             switch turn {
@@ -1017,6 +1048,8 @@ public actor Assistant {
         guard id != CascadedConversationProvider.identifier,
               let provider = conversationProviders.first(where: { $0.id == id }) else { return nil }
         guard case .available = await provider.availability() else { return nil }
+        // Someone who only speaks a language the model does not would never hear it: not worth its memory and GPU.
+        if let only = settings().spokenLanguage.fixedLanguage, !provider.capabilities.languages.contains(only) { return nil }
         return provider
     }
 
@@ -1028,7 +1061,7 @@ public actor Assistant {
     private var announcementPending = false
 
     /// The voice commands in flight, oldest first, as the conversation rules see them.
-    private func activeVoiceTasks() -> [ConversationTasks.Active] {
+    func activeVoiceTasks() -> [ConversationTasks.Active] {
         let now = Date()
         return running.filter { $0.value.session == "voice" && !$0.value.task.isCancelled }
             .map { ConversationTasks.Active(id: $0.key, text: $0.value.text, startedAt: $0.value.startedAt,

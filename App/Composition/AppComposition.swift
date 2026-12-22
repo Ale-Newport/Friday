@@ -16,6 +16,7 @@ import FridaySidecar
 import FridaySpeech
 import PorcupineBackend
 import NeuralWakeWordBackend
+import PersonaPlexBackend
 import SherpaOnnxBackend
 import SherpaOnnxSpeech
 import SmartTurnBackend
@@ -291,6 +292,12 @@ final class AppComposition {
         }
         if let switchableMicrophone {
             await assistant.setEchoCanceller(VoiceProcessingEchoCanceller(capture: switchableMicrophone, player: output.player))
+        }
+        // PersonaPlex (experimental, English only): offered in Settings ▸ Voice when this copy of Friday has its helper
+        // (`make personaplex`); its model is installed from there, on the person's click.
+        let personaPlex = PersonaPlexInstallation.locate(repositoryRoot: Self.repositoryRoot, applicationSupport: JarvisPaths.applicationSupportDirectory())
+        if personaPlex.helperIsComplete {
+            await assistant.setConversationProviders([PersonaPlexProvider(installation: personaPlex)])
         }
         let vocabulary = self.vocabulary
         await installVocabularyProvider { await vocabulary.current() }

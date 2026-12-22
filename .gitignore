@@ -71,6 +71,8 @@ Vendor/NeuralWakeWord/models/
 Vendor/Obscura/*
 !Vendor/Obscura/obscura.lock
 !Vendor/Obscura/LICENSE
+Vendor/PersonaPlex/*
+!Vendor/PersonaPlex/personaplex.lock
 
 # ── Local tooling, AI-agent files and private drafts (kept on the maintainer's machine) ──
 .claude/

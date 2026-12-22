@@ -1,5 +1,6 @@
 import Foundation
 import FridayCore
+import FridayIntelligence
 import FridaySpeech
 
 // MARK: - The contract
@@ -22,10 +23,16 @@ public struct ConversationCapabilities: Sendable, Equatable {
     public var runsLocally: Bool
     /// How much of the conversation the model itself keeps (a sliding window); nil when Friday keeps it all.
     public var contextWindowSeconds: Double?
+    /// Reports the person's words as turns. When false (a speech-to-speech model with no transcript of the user),
+    /// Friday's own listener decides each turn and what was said, and the provider only hears and speaks.
+    public var transcribesUser: Bool
+    /// Hands its voice to Friday as audio (`ConversationEvent.assistantAudio`) instead of playing it: Friday plays it
+    /// through its own output — the echo canceller's reference — and decides when it may be heard.
+    public var deliversAudio: Bool
 
     public init(
         fullDuplex: Bool, speaksOwnReplies: Bool, toolCalling: Bool, languages: Set<Language>, backchannels: Bool,
-        runsLocally: Bool, contextWindowSeconds: Double? = nil
+        runsLocally: Bool, contextWindowSeconds: Double? = nil, transcribesUser: Bool = true, deliversAudio: Bool = false
     ) {
         self.fullDuplex = fullDuplex
         self.speaksOwnReplies = speaksOwnReplies
@@ -34,6 +41,8 @@ public struct ConversationCapabilities: Sendable, Equatable {
         self.backchannels = backchannels
         self.runsLocally = runsLocally
         self.contextWindowSeconds = contextWindowSeconds
+        self.transcribesUser = transcribesUser
+        self.deliversAudio = deliversAudio
     }
 }
 
@@ -58,6 +67,9 @@ public enum ConversationEvent: Sendable {
     case userTurn(text: String, language: Language?)
     /// The provider's voice started or stopped; `text` is what it is saying, when it knows.
     case assistantSpeech(started: Bool, text: String?)
+    /// A piece of the provider's voice, for Friday to play (providers with `deliversAudio`). Arrives continuously
+    /// while the session runs — silence included — in real time.
+    case assistantAudio(AudioChunk)
     /// The provider stopped working; the session is over.
     case failed(String)
 }
@@ -89,6 +101,33 @@ public protocol RealtimeConversationProvider: Sendable {
     var isBuiltInPipeline: Bool { get }
     func availability() async -> FridaySpeech.EngineAvailability
     func startSession(language: Language?) async throws -> any RealtimeConversationSession
+    /// What Settings says about it: what it does, what it costs, its licence.
+    var summary: LocalizedText { get }
+}
+
+extension RealtimeConversationProvider {
+    public var summary: LocalizedText {
+        LocalizedText(
+            en: "Friday's own pipeline: local wake word, end-of-turn model and echo cancellation, with the planner for every action.",
+            es: "La cadena propia de Friday: palabra de activación local, modelo de fin de turno y cancelación de eco, con el planificador para cada acción.")
+    }
+}
+
+/// A provider whose model is installed on demand, from Settings: its size is shown first and nothing is downloaded
+/// without the person's click.
+public protocol InstallableConversationProvider: RealtimeConversationProvider {
+    func installState() async -> ConversationModelState
+    /// Installs the model (linking a copy already on this Mac when there is one), reporting progress from 0 to 1.
+    func install(progress: @escaping @Sendable (Double) -> Void) async throws
+    func uninstall() async throws
+}
+
+public enum ConversationModelState: Sendable, Equatable {
+    case installed(bytes: Int64)
+    /// `alreadyOnThisMac`: a complete copy was found elsewhere (another tool downloaded it) and is linked, not fetched.
+    case notInstalled(downloadBytes: Int64, alreadyOnThisMac: Bool)
+    /// This build of Friday cannot run it; the text says why.
+    case cannotInstall(LocalizedText)
 }
 
 // MARK: - Friday's own pipeline
@@ -115,15 +154,19 @@ public struct CascadedConversationProvider: RealtimeConversationProvider {
 extension Assistant {
     /// Whether a provider's own reply may stand for this request: only conversation (no action, no lookup) — anything
     /// else goes through FridayPlanner, and the provider's voice is held until Friday has a verified answer.
-    nonisolated static func needsFriday(_ text: String, provider: ConversationCapabilities) -> Bool {
+    nonisolated static func needsFriday(_ text: String, language: Language? = nil, provider: ConversationCapabilities) -> Bool {
         guard provider.speaksOwnReplies else { return true }
+        // A language the model does not speak is always Friday's (an English-only model answering Spanish talks nonsense).
+        if let language, !provider.languages.contains(language) { return true }
         if provider.toolCalling { return false }
         let key = phraseKey(text)
         if key.isEmpty { return false }
         // Small talk and opinions the model may answer itself.
         let smallTalk = [
             "hola", "buenas", "que tal", "como estas", "gracias", "vale", "jaja", "hello", "hi", "how are you", "thanks",
-            "thank you", "good morning", "buenos dias", "buenas noches", "good night",
+            "thank you", "good morning", "buenos dias", "buenas noches", "good night", "hey", "good evening",
+            "how is it going", "how's it going", "how was your day", "tell me a joke", "let's chat", "let's talk",
+            "what do you think", "i'm tired", "i'm bored", "nice", "cool", "great", "awesome",
         ]
         return !smallTalk.contains { key == $0 || key.hasPrefix($0 + " ") && key.split(separator: " ").count <= 4 }
     }
@@ -159,6 +202,9 @@ extension Assistant {
                 setPhase(.listening(partial: text))
             case .assistantSpeech(let started, let text):
                 if started { setPhase(.speaking(text ?? "")) } else { settle() }
+            case .assistantAudio:
+                // Providers that transcribe play their own voice; audio handed over is for `ProviderVoice` sessions.
+                break
             case .userTurn(let text, let heard):
                 append(TranscriptItem(role: .user, text: text, source: "voice"))
                 if Self.stopKind(text) == .stop || Self.endPhrases.contains(Self.phraseKey(text)) {
@@ -166,7 +212,7 @@ extension Assistant {
                     await session.end()
                     return true
                 }
-                guard Self.needsFriday(text, provider: capabilities) else { continue }
+                guard Self.needsFriday(text, language: heard, provider: capabilities) else { continue }
                 await session.holdSpeech(true)
                 await session.interrupt()
                 let request = CommandRequest(text: text, language: heard, source: .voice, session: "voice")
@@ -189,6 +235,47 @@ extension Assistant {
         }
         await session.end()
         return true
+    }
+
+    /// Starts a speech-to-speech model that joins Friday's own session (`ProviderVoice`), hearing the microphone from
+    /// `position`. Nil when it cannot start: the session is Friday's alone, as usual.
+    func startProviderVoice(_ provider: any RealtimeConversationProvider, from position: Int) async -> ProviderVoice? {
+        let session: any RealtimeConversationSession
+        do { session = try await provider.startSession(language: settings().promptLanguage) } catch {
+            Self.logger.error("conversation model \(provider.id, privacy: .public) did not start: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        Self.logger.info("conversation model \(provider.id, privacy: .public) joined the session")
+        let voice = ProviderVoice(session: session, capabilities: provider.capabilities, output: output) { [weak self] text in
+            await self?.providerVoiceSaid(text)
+        }
+        await voice.start(recorder: listener.recorder, from: position)
+        return voice
+    }
+
+    /// Gives a turn to the model when it is its to answer — small talk, in a language it speaks, with nothing awaiting
+    /// an answer and no work in flight — and its echo-free voice is ready. True when its reply is being heard.
+    func answeredByProviderVoice(_ voice: ProviderVoice, capture: UtteranceCapture) async -> Bool {
+        let text = UtteranceNormalizer.normalize(capture.text).text
+        guard !text.isEmpty, snapshot.pending == nil, activeVoiceTasks().isEmpty, let ended = capture.speechEndedAt else { return false }
+        let language = capture.language ?? LanguageDetector.detect(text, fallback: settings().promptLanguage)
+        guard !Self.needsFriday(text, language: language, provider: voice.capabilities) else { return false }
+        // Its voice comes out next to the microphone: only with Friday's echo canceller removing it (or headphones),
+        // or it would hear itself as the person.
+        guard await echoFreeOutput() else {
+            Self.logger.info("conversation model not heard: no echo cancellation")
+            return false
+        }
+        guard await voice.answer(turnEndedAt: ended) else { return false }
+        append(TranscriptItem(role: .user, text: capture.text, source: "voice"))
+        Self.logger.info("the conversation model answered small talk")
+        return true
+    }
+
+    /// What the model said, once heard: in the transcript, and what the echo filter compares the microphone with.
+    func providerVoiceSaid(_ text: String) {
+        lastSpokenReply = text
+        append(TranscriptItem(role: .assistant, text: text, source: "voice"))
     }
 
     /// The outcome of a request, as the provider is told it: what ran, whether it was verified, what was said.

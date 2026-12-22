@@ -204,6 +204,55 @@ public actor SpeechOutput {
         return completed
     }
 
+    /// Plays a conversation model's own voice (audio it produced) through Friday's output — the echo canceller's
+    /// reference, at the level and volume of Friday's replies, with music lowered — until the stream ends or `stop()`.
+    /// Returns true when it played to the end.
+    @discardableResult
+    public func play(providerAudio audio: AsyncThrowingStream<AudioChunk, any Error>) async -> Bool {
+        await stop()
+        let settings = settings()
+        let player = player
+        let volumeGuard = volumeGuard
+        let ducker = settings.audibility.duckMedia ? ducker : nil
+        isSpeaking = true
+        await volumeGuard?.begin()
+        await ducker?.duck()
+        let task = Task { () -> Bool in
+            await player.setVolume(settings.speakingVolume)
+            let leveled = AsyncThrowingStream<AudioChunk, any Error> { continuation in
+                let producer = Task {
+                    var leveler = SpeechLoudness(targetDecibels: SpeechOutput.targetLoudness(settings))
+                    var first = true
+                    do {
+                        for try await chunk in audio {
+                            if Task.isCancelled { break }
+                            continuation.yield(AudioChunk(
+                                samples: leveler.process(chunk.samples, sampleRate: chunk.sampleRate, isPhraseStart: first, isPhraseEnd: false),
+                                sampleRate: chunk.sampleRate))
+                            first = false
+                        }
+                    } catch {}
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in producer.cancel() }
+            }
+            do { return try await player.play(leveled) } catch {
+                Self.logger.error("conversation model audio failed: \(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        }
+        speaking = task
+        let completed = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.stop(if: task) }
+        }
+        if speaking == task { speaking = nil; isSpeaking = false }
+        await volumeGuard?.end(after: .milliseconds(450))
+        if let ducker { await ducker.restore() }
+        return completed
+    }
+
     /// The level replies are brought to: the user's preference moves it by up to ±6 dB.
     static func targetLoudness(_ settings: VoiceSettings) -> Float {
         -17 + 12 * (min(1.5, max(0.5, settings.audibility.preference)) - 1)
