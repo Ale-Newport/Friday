@@ -48,6 +48,11 @@ Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). 
   CDLA-Permissive-2.0, IJG); their source is the project's `v0.2.9` tag.
 * **edge-tts** (LGPL-3.0; one file MIT) — the online neural voices in the sidecar. The release app ships it as plain,
   replaceable `.py` files.
+* Measurement tools only, not part of the app: `Tools/SpeechToSpeech/PersonaPlexBench` builds against
+  **speech-swift** (Apache-2.0, github.com/soniqo/speech-swift at a fixed commit) and MLX Swift (MIT), and loads the
+  PersonaPlex MLX weights `aufklarer/PersonaPlex-7B-MLX-4bit`/`-8bit` (CC-BY-NC-4.0; converted from NVIDIA's
+  `nvidia/personaplex-7b-v1`, NVIDIA Open Model License); `bench_moshi.py` uses `moshi_mlx` (MIT) and
+  `kyutai/moshiko-mlx-q4` (CC-BY-4.0). The person running them downloads the weights; Friday distributes none.
 
 **Binary releases** attach the exact corresponding source of the GPL/LGPL components (espeak-ng and piper-phonemize
 at the commits sherpa-onnx v1.13.8 builds from, and the edge-tts sdist) and the licence texts, fetched and
