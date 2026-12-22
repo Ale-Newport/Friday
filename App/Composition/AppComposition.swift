@@ -201,7 +201,8 @@ final class AppComposition {
         if !launch.noSidecar, let launchMode = SidecarLaunchConfiguration.locate(bundle: bundle, repositoryRoot: Self.repositoryRoot) {
             sidecar = SidecarProcess(configuration: SidecarLaunchConfiguration(
                 launch: launchMode, dataDirectory: dataDirectory,
-                downloadsDirectory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Friday")))
+                downloadsDirectory: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Friday"),
+                browserEngine: SidecarLaunchConfiguration.locateBrowserEngine(bundle: bundle, repositoryRoot: Self.repositoryRoot)))
         } else {
             sidecar = nil
         }
@@ -221,6 +222,7 @@ final class AppComposition {
                 try? await memoryStore.appendTurn(session: "friday", role: "assistant", text: reply, language: language?.rawValue, toolSummary: nil)
             })
         web.setInteractionHandler(assistant)
+        web.setPageOpener { url in await MainActor.run { NSWorkspace.shared.open(url) } }
 
         // Wake word runtime: the assistant is its activation handler; the recorder is its audio tap.
         var loaded = wakeSettingsStore.load(defaultEngineID: wakeRegistry.defaultEngineID ?? "")

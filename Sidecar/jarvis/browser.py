@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import logging
+import shutil
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
@@ -19,11 +20,26 @@ from pathlib import Path
 from typing import Any
 
 from . import chrome as chrome_mod
+from . import obscura as obscura_mod
 from .cdp import CDPClosed, CDPConnection, CDPError
 
 log = logging.getLogger("jarvis.browser")
 
 PAGE_JS = Path(__file__).with_name("page.js").read_text()
+# Obscura (≤ 0.2.9) answers alert/confirm/prompt itself, without the CDP dialog events Chrome sends, so the agent would
+# not learn what a page said. This records them, answering as the Chrome path does: alerts acknowledged, confirm and
+# prompt declined (the safe default).
+DIALOG_SHIM = """(() => {
+  if (window.__fridayDialogs) return;
+  const log = (window.__fridayDialogs = []);
+  const record = (type, message, result) => {
+    log.push({type, message: String(message === undefined ? '' : message).slice(0, 300), accepted: type === 'alert'});
+    return result;
+  };
+  window.alert = m => record('alert', m, undefined);
+  window.confirm = m => record('confirm', m, false);
+  window.prompt = m => record('prompt', m, null);
+})()"""
 USER_AGENT_TOKEN = "Friday"
 
 MODIFIER_META = 4  # CDP modifier bit for Cmd on macOS
@@ -104,6 +120,9 @@ class Tab:
         self.dialogs: list[dict[str, Any]] = []
         self._after: dict[str, Any] | None = None
         self._nav_requested = False  # a navigation was requested by the page since the last input
+        # Obscura keeps a page's scripts running while it is open (a heavy shop page: a whole core). An idle agent tab is
+        # parked on about:blank and its page remembered; the next task that uses the tab opens it again.
+        self.parked_url: str | None = None
         self._nav_committed = asyncio.Event()
 
     # Attach ---------------------------------------------------------------------------------------------
@@ -119,6 +138,13 @@ class Tab:
             send("Emulation.setFocusEmulationEnabled", {"enabled": True}),
             send("Page.addScriptToEvaluateOnNewDocument", {"source": PAGE_JS, "runImmediately": True}),
         )
+        if self.session.mode == "obscura":
+            await send("Page.addScriptToEvaluateOnNewDocument", {"source": DIALOG_SHIM, "runImmediately": True})
+            if self.session.blocked_urls:
+                try:
+                    await send("Network.setBlockedURLs", {"urls": list(self.session.blocked_urls)})
+                except CDPError as error:
+                    log.debug("tracker blocking unavailable: %s", error)
         tree = await send("Page.getFrameTree")
         self.main_frame = tree["frameTree"]["frame"]["id"]
         self.url = tree["frameTree"]["frame"].get("url", "")
@@ -127,6 +153,26 @@ class Tab:
         if self.closed:
             raise CDPError("tab is closed")
         return await self.conn.send(method, params, session_id=self.session_id, timeout=timeout)
+
+    async def park(self) -> bool:
+        """Leave the page (its scripts stop) but remember it. No-op on about: pages and on tabs already parked."""
+        if self.closed or self.parked_url or not self.url or self.url.startswith("about:"):
+            return False
+        url = self.url
+        try:
+            await self._send("Page.navigate", {"url": "about:blank"}, timeout=10)
+        except CDPError:
+            return False
+        self.parked_url = url
+        return True
+
+    async def unpark(self) -> bool:
+        """Open the parked page again (a follow-up continues where the last task left off)."""
+        url, self.parked_url = self.parked_url, None
+        if not url or self.closed:
+            return False
+        await self.goto(url, wait="load", timeout=25)
+        return True
 
     # Events ---------------------------------------------------------------------------------------------
 
@@ -278,13 +324,16 @@ class Tab:
         for attempt in range(12):
             try:
                 eval_started = time.perf_counter()
-                info = await self.evaluate("window.__jarvis ? window.__jarvis.observe() : 'NO_RUNTIME'")
+                info = await self.evaluate(
+                    "window.__jarvis ? Object.assign(window.__jarvis.observe() || {}, "
+                    "{__dialogs: window.__fridayDialogs ? window.__fridayDialogs.splice(0) : []}) : 'NO_RUNTIME'")
                 self.session.metrics.add("observe.eval", eval_started)
                 if info == "NO_RUNTIME":
                     await self._ensure_runtime()
                     continue
-                if info is None:
+                if not info or "url" not in info:
                     raise StalePage("Document is navigating")
+                self.dialogs.extend(info.pop("__dialogs", None) or [])
                 info["fingerprint"] = fingerprint(info)
                 if screenshot:
                     info["screenshot"] = await self.screenshot()
@@ -388,6 +437,10 @@ class Tab:
                     {"type": event, "x": x, "y": y, "button": "left", "clickCount": 1,
                      "buttons": 1 if event == "mousePressed" else 0},
                 )
+            if located.get("labelControl") and self.session.mode == "obscura":
+                # Obscura does not activate a label's checkbox/radio on an input-device click; Chrome does.
+                if await self.evaluate(f"window.__jarvis.completeLabelClick({action['node']},{json.dumps(bool(located.get('checked')))})"):
+                    log.debug("completed a label click on its control")
             if kind == "fill":
                 chord = {"key": "a", "code": "KeyA", "modifiers": MODIFIER_META, "commands": ["selectAll"]}
                 await self._send("Input.dispatchKeyEvent", {"type": "keyDown", **chord})
@@ -598,12 +651,24 @@ EmitFn = Callable[[str, dict[str, Any]], Awaitable[None] | None]
 
 
 class BrowserSession:
-    """The connection to Chrome plus the tabs Friday opened. One per app."""
+    """The connection to the browser plus the tabs Friday opened. One per app.
+
+    Modes: `obscura` (the default: Friday's own headless browser, started on demand, no window, no Chrome), and — only
+    when the user chooses them in Settings ▸ Browser — `managed` (the installed Chrome with a separate profile) or
+    `existing` (the user's running Chrome, for sites they are signed in to). A failing Obscura never falls back to
+    Chrome: the error is reported, and the host app offers to open the page in the user's default browser."""
 
     def __init__(self, data_dir: Path, emit: EmitFn | None = None):
         self.data_dir = data_dir
         self.emit = emit
-        self.mode = "managed"
+        self.mode = "obscura"
+        self.obscura: obscura_mod.ManagedObscura | None = None
+        self.obscura_install: obscura_mod.ObscuraInstall | None = None
+        # Tests against the local fixture site lift Obscura's SSRF guard; Friday itself never does.
+        self.allow_private_network = False
+        # Cookies and site storage kept between tasks (sign-ins the user made through Friday); off = throwaway.
+        self.persistent_storage = True
+        self.auto_install = True
         self.state = "disconnected"  # disconnected | connecting | awaiting_permission | connected | error
         self.error: str | None = None
         self.error_code: str | None = None  # a chrome.ERROR_CODES value explaining `error`, for localisation by the host
@@ -626,6 +691,15 @@ class BrowserSession:
         self.custom_path: str | None = None
         self.keep_open_on_quit = False
         self.hint_port: int | None = None
+        # Idle management (Obscura): park the agent's pages after `park_after_s` without a task, stop the engine after
+        # `stop_after_s` (it starts again in about 0.1 s). `None` disables either. Chrome is the user's and is left alone.
+        self.blocked_urls: list[str] = list(obscura_mod.TRACKER_PATTERNS)
+        self.park_after_s: float | None = 30.0
+        self.stop_after_s: float | None = 300.0
+        self.busy = 0
+        self.last_used = time.monotonic()
+        self.idle_closed: dict[str, str] = {}  # tab id → page, for tabs closed when the engine stopped while idle
+        self._idle_task: asyncio.Task | None = None
 
     # Status -----------------------------------------------------------------------------------------------
 
@@ -634,11 +708,14 @@ class BrowserSession:
         return self.data_dir / "chrome-profile"
 
     def status(self) -> dict[str, Any]:
+        if self.mode == "obscura":
+            return self._obscura_status()
         try:
             install = self.install or chrome_mod.find_chrome(self.custom_path)
         except chrome_mod.ChromeError:
             install = None
         return {
+            "engine": "chrome",
             "installed": install is not None,
             "path": str(install.app) if install else None,
             "version": install.version if install else None,
@@ -655,6 +732,50 @@ class BrowserSession:
             "error_code": self.error_code if self.error else None,
             "reconnects": self.reconnects,
         }
+
+    def _obscura_status(self) -> dict[str, Any]:
+        install = self.obscura_install or obscura_mod.find_obscura(self.data_dir)
+        return {
+            "engine": "obscura",
+            "installed": install is not None,
+            "path": str(install.path) if install else None,
+            "version": install.version if install else obscura_mod.VERSION,
+            "verified": install.verified if install else False,
+            "mode": self.mode,
+            "state": self.state,
+            "debugging": "on",
+            "how_to_enable": None,
+            "profile_dir": None,
+            "process": self.obscura.status() if self.obscura else None,
+            "tabs": [
+                {"id": t.id, "title": t.title or t.parked_url or t.url or "New tab", "url": t.parked_url or t.url, "active": t is self.active,
+                 "parked": bool(t.parked_url)}
+                for t in self.tabs.values() if not t.closed
+            ],
+            "idle_stopped": bool(self.idle_closed) and not self.connected,
+            "error": self.error,
+            "error_code": self.error_code if self.error else None,
+            "reconnects": self.reconnects,
+        }
+
+    async def _connect_obscura(self) -> CDPConnection:
+        install = await asyncio.to_thread(obscura_mod.find_obscura, self.data_dir)
+        if install is None or not install.verified:
+            if not self.auto_install:
+                raise obscura_mod.ObscuraError("Obscura is not installed.", "obscura_not_installed")
+            install = await asyncio.to_thread(obscura_mod.install, self.data_dir)
+        self.obscura_install = install
+        if self.obscura is not None and (self.obscura.allow_private_network != self.allow_private_network
+                                         or self.obscura.persistent != self.persistent_storage):
+            await asyncio.to_thread(self.obscura.stop)  # its network policy or storage changed: start a new process
+            self.obscura = None
+        if self.obscura is None or self.obscura.install.path != install.path:
+            self.obscura = obscura_mod.ManagedObscura(
+                install, self.data_dir, allow_private_network=self.allow_private_network, persistent=self.persistent_storage)
+        ws = await self.obscura.ensure_running()
+        conn = CDPConnection(ws, headers=self.obscura.headers)
+        await conn.connect(open_timeout=10)
+        return conn
 
     async def _notify(self) -> None:
         if self.emit:
@@ -699,6 +820,12 @@ class BrowserSession:
             self.state = "connecting"
             await self._notify()
             try:
+                if self.mode == "obscura":
+                    self.conn = await self._connect_obscura()
+                    await self._after_connect()
+                    self.state = "connected"
+                    await self._notify()
+                    return self.status()
                 self.install = chrome_mod.find_chrome(self.custom_path)
                 if self.install is None:
                     raise chrome_mod.ChromeError("Google Chrome was not found. Install it or choose its location in Settings.", "chrome_not_found")
@@ -730,8 +857,10 @@ class BrowserSession:
             except Exception as error:
                 self.state = "error"
                 self.error = str(error)
-                self.error_code = getattr(error, "code", None) or ("devtools_timeout" if isinstance(error, TimeoutError) else "chrome_not_connected")
-                log.warning("Chrome connection failed: %s", error)
+                fallback = "obscura_timeout" if self.mode == "obscura" else "devtools_timeout"
+                generic = "obscura_exited" if self.mode == "obscura" else "chrome_not_connected"
+                self.error_code = getattr(error, "code", None) or (fallback if isinstance(error, TimeoutError) else generic)
+                log.warning("%s connection failed: %s", "Obscura" if self.mode == "obscura" else "Chrome", error)
             await self._notify()
             return self.status()
 
@@ -740,6 +869,40 @@ class BrowserSession:
         conn.on("*", self._route_event)
         await conn.send("Target.setDiscoverTargets", {"discover": True})
         self._watch = asyncio.create_task(self._watch_connection(conn), name="chrome-watch")
+        if self.mode == "obscura" and (self._idle_task is None or self._idle_task.done()):
+            self.last_used = time.monotonic()
+            self._idle_task = asyncio.create_task(self._idle_loop(), name="obscura-idle")
+
+    @contextmanager
+    def hold(self):
+        """Marks the browser as in use (a task is running): idle parking and stopping wait until it is released."""
+        self.busy += 1
+        self.last_used = time.monotonic()
+        try:
+            yield
+        finally:
+            self.busy -= 1
+            self.last_used = time.monotonic()
+
+    async def _idle_loop(self, every: float = 5.0) -> None:
+        """Obscura only: park idle pages, then stop the engine, so a quiet Friday costs no CPU and little memory."""
+        while self.mode == "obscura":
+            await asyncio.sleep(every)
+            if not self.connected or self.busy:
+                continue
+            idle = time.monotonic() - self.last_used
+            if self.stop_after_s is not None and idle >= self.stop_after_s:
+                self.idle_closed = {t.id: (t.parked_url or t.url) for t in self.tabs.values()
+                                    if not t.closed and (t.parked_url or (t.url and not t.url.startswith("about:")))}
+                log.info("stopping the idle browser after %.0f s (%s MB)", idle, self.obscura.rss_mb() if self.obscura else "?")
+                async with self._connect_lock:
+                    if not self.busy:
+                        await self._disconnect()
+                return
+            if self.park_after_s is not None and idle >= self.park_after_s:
+                for tab in list(self.tabs.values()):
+                    if await tab.park():
+                        log.debug("parked an idle tab (%s)", tab.parked_url)
 
     async def _watch_connection(self, conn: CDPConnection) -> None:
         await conn.closed.wait()
@@ -747,8 +910,15 @@ class BrowserSession:
             return  # a newer connection replaced this one; its own watcher is responsible for it
         if self.state == "connected":
             self.state = "disconnected"
-            self.error = "Chrome closed the DevTools connection."
-            self.error_code = "chrome_disconnected"
+            if self.mode == "obscura":
+                exited = self.obscura is not None and self.obscura.pid is None
+                self.error = "Obscura stopped." if exited else "Obscura closed the DevTools connection."
+                self.error_code = "obscura_exited"
+                if self.obscura is not None and not exited:
+                    await asyncio.to_thread(self.obscura.restart_soon)
+            else:
+                self.error = "Chrome closed the DevTools connection."
+                self.error_code = "chrome_disconnected"
             for tab in list(self.tabs.values()):
                 tab.mark_closed()
             self.tabs.clear()
@@ -853,6 +1023,9 @@ class BrowserSession:
         if self._watch:
             self._watch.cancel()
             self._watch = None
+        if self._idle_task and self._idle_task is not asyncio.current_task():
+            self._idle_task.cancel()
+        self._idle_task = None
         if self.conn and not self.conn.closed.is_set():
             if self.mode == "managed" and quit_managed and not self.keep_open_on_quit:
                 try:
@@ -874,6 +1047,9 @@ class BrowserSession:
         self.tabs_by_session.clear()
         self.active = None
         self.state = "disconnected"
+        if self.obscura is not None:
+            # Friday's own browser never outlives its connection: nothing runs in the background unasked.
+            await asyncio.to_thread(self.obscura.stop)
         if self.managed and quit_managed and not self.keep_open_on_quit:
             await asyncio.to_thread(self.managed.stop)
 
@@ -882,6 +1058,14 @@ class BrowserSession:
             await self._disconnect(quit_managed=True)
 
     async def reset_profile(self) -> None:
+        self.idle_closed.clear()
+        if self.mode == "obscura":
+            await self.disconnect()
+            if self.obscura is not None:
+                await asyncio.to_thread(self.obscura.wipe_storage)
+            else:
+                shutil.rmtree(self.data_dir / "obscura-storage", ignore_errors=True)
+            return
         await self.disconnect_and_quit_managed()
         chrome_mod.ManagedChrome(self.install or chrome_mod.find_chrome(self.custom_path), self.profile_dir).reset_profile()
 
@@ -896,11 +1080,30 @@ class BrowserSession:
 
     # Tabs ------------------------------------------------------------------------------------------------
 
+    async def restart_engine(self, url: str) -> Tab:
+        """Obscura only: stop the process (whatever it was stuck on), start a fresh one and open `url` there."""
+        async with self._connect_lock:
+            await self._disconnect()
+        if self.obscura is not None:
+            self.obscura.restarts += 1
+        await self.ensure_connected()
+        return await self.new_tab(url)
+
     async def ensure_connected(self) -> None:
+        # Obscura grows on long sessions (upstream #783): between tasks, when it has no tabs, start it afresh.
+        stale_policy = self.obscura is not None and (self.obscura.allow_private_network != self.allow_private_network
+                                                     or self.obscura.persistent != self.persistent_storage)
+        if self.mode == "obscura" and self.connected and not self.tabs and self.obscura and (stale_policy or self.obscura.needs_recycle()):
+            log.info("restarting Obscura (%s MB%s)", self.obscura.rss_mb(), ", settings changed" if stale_policy else "")
+            async with self._connect_lock:
+                await self._disconnect()
+            self.obscura.restarts += 1
         if not self.connected:
             status = await self.connect()
             if status["state"] != "connected":
-                raise BrowserNotConnected(status.get("error") or "Chrome is not connected.", status.get("error_code") or "chrome_not_connected")
+                engine = "Obscura" if self.mode == "obscura" else "Chrome"
+                code = "obscura_exited" if self.mode == "obscura" else "chrome_not_connected"
+                raise BrowserNotConnected(status.get("error") or f"{engine} is not connected.", status.get("error_code") or code)
 
     async def new_tab(self, url: str = "about:blank", *, foreground: bool | None = None, wait: str = "load", make_active: bool = True) -> Tab:
         await self.ensure_connected()

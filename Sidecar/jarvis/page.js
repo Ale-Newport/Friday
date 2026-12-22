@@ -9,7 +9,7 @@
  * Nothing here executes model output: the model only ever names an observed node id.
  */
 (() => {
-  const VERSION = 9;
+  const VERSION = 10;
   if (window.__jarvis && window.__jarvis.version === VERSION) return true;
   const J = (window.__jarvis = {version: VERSION, ids: new WeakMap(), nodes: new Map(), proxy: new WeakMap(), next: 1});
 
@@ -21,6 +21,23 @@
     return id;
   };
   const gc = () => { for (const [id, e] of J.nodes) if (!e.isConnected) J.nodes.delete(id); };
+
+  // --------------------------------------------------------------------------------------------- geometry
+  // An element's box. Obscura (≤ 0.2.9) reports an empty box for an inline element that wraps blocks — the
+  // <a><h3>title</h3></a> of most search results — where Chrome reports the union of its children: use that union.
+  const rectOf = e => {
+    const r = e.getBoundingClientRect();
+    if (r.width || r.height || !e.firstElementChild) return r;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, n = 0;
+    for (const c of e.querySelectorAll('*')) {
+      if (++n > 64) break;
+      const q = c.getBoundingClientRect();
+      if (!q.width || !q.height) continue;
+      left = Math.min(left, q.left); top = Math.min(top, q.top); right = Math.max(right, q.right); bottom = Math.max(bottom, q.bottom);
+    }
+    if (!(right > left && bottom > top)) return r;
+    return {x: left, y: top, left, top, right, bottom, width: right - left, height: bottom - top};
+  };
 
   // ------------------------------------------------------------------------------- DOM traversal helpers
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'SVG', 'CANVAS']);
@@ -163,7 +180,7 @@
       for (const e of deep(doc, selector)) {
         const proxy = proxyFor(e);
         if (!safe(e) || !(visible(e) || proxy) || e.matches(':disabled') || closest(e, '[aria-disabled="true"]')) continue;
-        const r = (proxy || e).getBoundingClientRect(), x = ox + r.x + r.width / 2, y = oy + r.y + r.height / 2, rname = role(e);
+        const r = rectOf((proxy || e)), x = ox + r.x + r.width / 2, y = oy + r.y + r.height / 2, rname = role(e);
         if (!rname || r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
         if (rname === 'gridcell' && e.querySelector('button,[role="button"]')) continue;
         seen.add(e);
@@ -206,7 +223,7 @@
           if (seen.has(e) || e.closest(selector) || e.querySelector(selector) || !visible(e)) continue;
           if (getComputedStyle(e).cursor !== 'pointer' || getComputedStyle(e.parentElement).cursor === 'pointer') continue;
           const text = e.innerText && e.innerText.trim().replace(/\s+/g, ' ');
-          const r = e.getBoundingClientRect(), x = ox + r.x + r.width / 2, y = oy + r.y + r.height / 2;
+          const r = rectOf(e), x = ox + r.x + r.width / 2, y = oy + r.y + r.height / 2;
           if (!text || text.length > 80 || r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
           seen.add(e);
           actions.push({node: identity(e), role: 'option', label: text,
@@ -273,11 +290,14 @@
     if (!t.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return {ok: false, reason: 'hidden'};
     if (kind === 'fill' && (e.readOnly || e.getAttribute('aria-readonly') === 'true')) return {ok: false, reason: 'readonly'};
     const {ox, oy} = frameOffset(t);
-    const r = t.getBoundingClientRect();
+    const r = rectOf(t);
     const lx = r.x + r.width / 2, ly = r.y + r.height / 2, x = lx + ox, y = ly + oy;
     if (!r.width || !r.height || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return {ok: false, reason: 'offscreen'};
     const hit = hitAt(t.ownerDocument, lx, ly);
-    if (!hit || !composedContains(t, hit)) return {ok: false, reason: 'covered'};
+    // The control a label stands for may be what is on top at its centre (a transparent input laid over it): clicking
+    // that is the same action.
+    const ownControl = hit && (hit === e || (t.tagName === 'LABEL' && hit === t.control));
+    if (!hit || !(composedContains(t, hit) || ownControl)) return {ok: false, reason: 'covered'};
     if (ox || oy) {
       // Inside a frame: the frame itself must be on top at that point.
       const top = hitAt(document, x, y);
@@ -293,7 +313,26 @@
       e.dispatchEvent(new Event('input', {bubbles: true}));
       e.dispatchEvent(new Event('change', {bubbles: true}));
     }
+    // A click on a <label> (or inside one) should activate its control. Report the control's state so the host
+    // can check it (Obscura ≤ 0.2.9 does not apply label activation to input-device clicks).
+    if (kind === 'click') {
+      const label = t.tagName === 'LABEL' ? t : closest(t, 'label');
+      const control = label && label.control;
+      if (control && control !== t && ['checkbox', 'radio'].includes(control.type))
+        return {ok: true, x, y, labelControl: true, checked: control.checked};
+    }
     return {ok: true, x, y};
+  };
+
+  // Completes a label click whose control did not change (see locate): clicks the control itself, once.
+  J.completeLabelClick = (node, before) => {
+    const e = J.nodes.get(node);
+    const t = e && (J.proxy.get(e) || e);
+    const label = t && (t.tagName === 'LABEL' ? t : closest(t, 'label'));
+    const control = label && label.control;
+    if (!control || control.checked !== before || control.disabled) return false;
+    control.click();
+    return true;
   };
 
   // ------------------------------------------------------------------------------------------- settle
@@ -313,7 +352,7 @@
       const roots = ids.length ? ids.map(id => document.getElementById(id)).filter(Boolean) : [document];
       const options = roots.flatMap(root => [...root.querySelectorAll('[role="option"]')]);
       const optionsShown = options.some(o => {
-        const r = o.getBoundingClientRect();
+        const r = rectOf(o);
         return r.width && r.height && r.bottom > 0 && r.top < innerHeight && o.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
       });
       // Running CSS transitions/animations (a dialog fading out) count as unsettled; endless ones (spinners) do not.
@@ -371,7 +410,7 @@
         const key = href + '|' + own;
         if (hrefs.has(key)) continue;
         hrefs.add(key);
-        const r = a.getBoundingClientRect();
+        const r = rectOf(a);
         links.push({text: own.slice(0, 200), heading, href: href.slice(0, 500), snippet: opts.snippets === false ? '' : snippetFor(a, own),
           y: Math.round(r.y + scrollY), in_view: r.bottom > 0 && r.top < innerHeight, node: identity(a)});
       }
@@ -381,7 +420,7 @@
       const images = [];
       for (const img of deep(document, 'img')) {
         if (images.length >= (opts.maxImages || 60)) break;
-        const r = img.getBoundingClientRect();
+        const r = rectOf(img);
         if (r.width < 64 || r.height < 64 || !visible(img)) continue;
         const src = img.currentSrc || img.src;
         if (!src) continue;
@@ -454,7 +493,7 @@
     for (const {doc, ox, oy} of documents()) {
       for (const e of deep(doc, ITEM_SEL)) {
         if (!visible(e)) continue;
-        const r = e.getBoundingClientRect();
+        const r = rectOf(e);
         if (!inViewport(r) || r.width < 8 || r.height < 8) continue;
         const text = shortText(e, 120);
         if (!text) continue;
@@ -467,7 +506,7 @@
       }
       for (const e of deep(doc, ZONE_SEL)) {
         if (!visible(e)) continue;
-        const r = e.getBoundingClientRect();
+        const r = rectOf(e);
         if (!inViewport(r) || r.width < 20 || r.height < 20) continue;
         const heading = e.querySelector('h1,h2,h3,h4,[role="heading"],header,legend');
         const label = norm(e.getAttribute('aria-label') || (heading && heading.innerText) || '').slice(0, 80) || shortText(e, 80);
@@ -508,7 +547,7 @@
     for (const img of deep(document, 'img')) {
       const src = img.currentSrc || img.src || '';
       if (!/^https?:/.test(src) || /encrypted-tbn|gstatic\.com\/images|googleusercontent\.com\/(a|favicon)/.test(src)) continue;
-      const r = img.getBoundingClientRect();
+      const r = rectOf(img);
       if (!visible(img) || img.naturalWidth < 250 || r.width * r.height < 20000) continue;
       if (r.width * r.height > area) { best = img; area = r.width * r.height; }
     }

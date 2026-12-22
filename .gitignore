@@ -68,6 +68,9 @@ Vendor/VAD/
 Vendor/Speech/*
 !Vendor/Speech/speech.lock
 Vendor/NeuralWakeWord/models/
+Vendor/Obscura/*
+!Vendor/Obscura/obscura.lock
+!Vendor/Obscura/LICENSE
 
 # ── Local tooling, AI-agent files and private drafts (kept on the maintainer's machine) ──
 .claude/

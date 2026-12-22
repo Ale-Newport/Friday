@@ -91,7 +91,7 @@ class FixtureSite:
                 routes = {"/search": self.search, "/images": self.images, "/wiki": self.wiki_home, "/wiki/search": self.wiki_search,
                           "/captcha": self.captcha, "/captcha/solve": self.solve, "/slow": self.slow, "/stale": self.stale, "/covered": self.covered,
                           "/popup": self.popup, "/dialog": self.dialog, "/shadow": self.shadow, "/frame": self.frame, "/frame-inner": self.frame_inner,
-                          "/download/report.txt": self.download, "/hits": self.hits_json, "/": self.index, "/consent": self.consent, "/shop": self.shop}
+                          "/download/report.txt": self.download, "/hits": self.hits_json, "/with-tracker": self.with_tracker, "/tracker.js": self.tracker, "/hang-once": self.hang_once, "/": self.index, "/consent": self.consent, "/shop": self.shop}
                 if path in routes:
                     return routes[path](qs)
                 if path.startswith("/s/"):
@@ -188,6 +188,24 @@ class FixtureSite:
                 self.send(PAGE.format(title="Covered", body="""<h1>Covered demo</h1><button id="go" onclick="document.getElementById('out').textContent='clicked'">Reveal</button><p id='out'>waiting</p>
                   <div id="cover" style="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9">overlay</div>
                   <script>setTimeout(() => document.getElementById('cover').remove(), 900);</script>"""))
+
+            def hang_once(self, _qs):
+                site.hang_count = getattr(site, "hang_count", 0) + 1
+                if site.hang_count == 1:  # the first visit stalls and ends with nothing at all
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()  # no length: the (empty) body ends only when the connection closes
+                    self.wfile.flush()
+                    time.sleep(1.5)
+                    self.close_connection = True
+                    return
+                self.send(PAGE.format(title="Recovered page", body="<h1>Recovered page</h1><p>The opening hours are 9 to 5.</p>"))
+
+            def with_tracker(self, _qs):
+                self.send(PAGE.format(title="Tracker demo", body="<h1>Tracker demo</h1><p id='out'>clean</p><script src='/tracker.js'></script>"))
+
+            def tracker(self, _qs):
+                self.send("document.getElementById('out').textContent = 'tracked';", "application/javascript")
 
             def popup(self, _qs):
                 self.send(PAGE.format(title="Popup demo", body="<h1>Popup demo</h1><a href='/s/popup-target' target='_blank'>Open details</a>"))

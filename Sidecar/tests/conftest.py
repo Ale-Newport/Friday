@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -23,6 +24,7 @@ from jarvis.chrome import find_chrome  # noqa: E402
 from jarvis.events import EventBus  # noqa: E402
 from jarvis.laya_engine import LayaEngine, cached_path, check_support  # noqa: E402
 from jarvis.llm import LlmClient, LlmConfig, LlmResult  # noqa: E402
+from jarvis.obscura import find_obscura  # noqa: E402
 from jarvis.settings import Secrets, Settings  # noqa: E402
 from jarvis.store import Store  # noqa: E402
 from jarvis.task import ConversationContext, Services, TaskRun  # noqa: E402
@@ -47,14 +49,30 @@ def site() -> FixtureSite:
     s.stop()
 
 
+VENDORED_OBSCURA = Path(__file__).resolve().parents[2] / "Vendor" / "Obscura" / "obscura"
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def chrome(tmp_path_factory) -> AsyncIterator[BrowserSession]:
-    """One real Chrome (managed mode, throwaway profile) shared by the integration tests."""
-    if find_chrome() is None:
-        pytest.skip("Google Chrome is not installed")
+    """The browser the integration tests drive, shared by them: Obscura (the default; Scripts/fetch-obscura.sh puts the
+    pinned binary in Vendor/Obscura), or the real Chrome with FRIDAY_TEST_BROWSER=chrome (managed mode, throwaway
+    profile). Obscura is allowed to reach the local fixture site here; Friday itself never lifts its SSRF guard."""
+    engine = os.environ.get("FRIDAY_TEST_BROWSER", "obscura")
     session = BrowserSession(tmp_path_factory.mktemp("jarvis-data"))
-    session.keep_open_on_quit = False
-    status = await session.connect("managed")
+    if engine == "chrome":
+        if find_chrome() is None:
+            pytest.skip("Google Chrome is not installed")
+        session.keep_open_on_quit = False
+        status = await session.connect("managed")
+    else:
+        if "FRIDAY_OBSCURA_BIN" not in os.environ and VENDORED_OBSCURA.is_file():
+            os.environ["FRIDAY_OBSCURA_BIN"] = str(VENDORED_OBSCURA)
+        if find_obscura(None) is None:
+            pytest.skip("Obscura is not installed: run Scripts/fetch-obscura.sh")
+        session.allow_private_network = True
+        session.persistent_storage = False
+        session.auto_install = False  # tests never download a browser
+        status = await session.connect("obscura")
     assert status["state"] == "connected", status
     yield session
     await session.shutdown()

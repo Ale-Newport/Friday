@@ -3,10 +3,11 @@ import FridayCore
 import FridaySidecar
 import os
 
-// MARK: - Browser automation through the sidecar (the Chrome agent)
+// MARK: - Browser automation through the sidecar (the browser agent)
 //
 // `web.task` hands a natural-language browsing goal to the sidecar, which plans typed steps with the text model,
-// drives Chrome over the DevTools Protocol with Laya choosing among observed elements, and returns a grounded
+// drives its browser over the DevTools Protocol — Obscura, Friday's own headless engine, by default; Chrome only when
+// the user chose it — with Laya choosing among observed elements, and returns a grounded
 // answer with cards (links, tables, files, sources). Friday streams its progress to the UI, forwards its
 // confirmation requests (purchases, sends, deletions, downloads, uploads…) to the user in the user's language, and
 // reports CAPTCHA/login pauses honestly.
@@ -93,12 +94,32 @@ public struct WebAgentStatus: Sendable, Hashable, Codable {
     public var chromeErrorCode: String?
     /// The Chrome problem phrased for the user (English text; the UI localises through `WebAgentTexts.chromeError`).
     public var chromeError: String?
+    /// Friday's own browser (Obscura): its pinned version, whether it passed the integrity check, and its process.
+    public var engineVersion: String? = nil
+    public var engineVerified: Bool? = nil
+    public var engineMemoryMB: Int? = nil
+    public var engineStartupMs: Int? = nil
+    public var engineRestarts: Int? = nil
+    public var keepsBrowsingData: Bool? = nil
+
+    public var usesFridaysBrowser: Bool { chromeMode == "obscura" }
+}
+
+/// One past browser task, for Settings ▸ Browser.
+public struct WebTaskSummary: Sendable, Hashable, Identifiable {
+    public var id: String
+    public var goal: String
+    public var status: String
+    public var startedAt: String?
+    public var elapsedMs: Int?
+    public var url: String?
+    public var errorCode: String?
 }
 
 public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
     public let id: IntegrationID = "web"
-    public let displayName = LocalizedText(en: "Web browsing (Chrome)", es: "Navegación web (Chrome)")
-    public let summary = LocalizedText(en: "Searches, reads and operates websites in Google Chrome for you.", es: "Busca, lee y maneja sitios web en Google Chrome por ti.")
+    public let displayName = LocalizedText(en: "Web browsing", es: "Navegación web")
+    public let summary = LocalizedText(en: "Searches, reads and operates websites for you in Friday's own background browser.", es: "Busca, lee y maneja sitios web por ti con el navegador propio de Friday, en segundo plano.")
     public let symbolName = "globe"
     public let permissionRequirements: [PermissionRequirement] = []
     static let logger = Logger(subsystem: "com.alejandro.friday", category: "web")
@@ -108,6 +129,7 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
     private var interaction: any BrowserInteractionHandling = DenyingInteractionHandler()
     private var conversationID: String?
     private var runningTaskID: String?
+    private var pageOpener: (@Sendable (URL) async -> Bool)?
     /// How often the task is polled over REST (the safety net that also terminates the task). Tests shorten it.
     var pollInterval: Duration = .seconds(5)
     /// Consecutive failed polls before the task is declared lost (the sidecar died or restarted).
@@ -121,6 +143,8 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
         lock.withLock { self.transport = transport; if transport == nil { conversationID = nil } }
     }
     public func setInteractionHandler(_ handler: any BrowserInteractionHandling) { lock.withLock { interaction = handler } }
+    /// Opens a page in the user's default browser (`web.focus` with the windowless engine). Set by the app.
+    public func setPageOpener(_ open: @escaping @Sendable (URL) async -> Bool) { lock.withLock { pageOpener = open } }
     /// Start a fresh browsing conversation (follow-ups stop reusing earlier tabs and data).
     public func resetConversation() { lock.withLock { conversationID = nil } }
     public var currentTaskID: String? { lock.withLock { runningTaskID } }
@@ -129,7 +153,7 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
         [
             ToolDescriptor(
                 name: "web.task", integration: id, title: "Browse the web",
-                summary: "Perform a browsing task in Google Chrome with the autonomous browser agent: search the web, open sites, compare results, extract data (prices, flights, tables), fill harmless forms, download files, upload a file from the user's approved folders (Downloads/Friday) to a form, drag items in sortable lists, watch for a page. Give the complete goal in one sentence, including constraints (dates, 'direct flights', 'cheapest', 'top 3'). Returns the agent's grounded answer with links/tables. Purchases, payments, sends, deletions, downloads and uploads pause for the user's approval; CAPTCHAs and logins pause for the user.",
+                summary: "Perform a browsing task with the autonomous browser agent (Friday's own headless browser, in the background): search the web, open sites, compare results, extract data (prices, flights, tables), fill harmless forms, download files, upload a file from the user's approved folders (Downloads/Friday) to a form, drag items in sortable lists, watch for a page. Give the complete goal in one sentence, including constraints (dates, 'direct flights', 'cheapest', 'top 3'). Returns the agent's grounded answer with links/tables. Purchases, payments, sends, deletions, downloads and uploads pause for the user's approval. Friday never gets past CAPTCHAs or bot checks: such a page ends the task, and the result says so with its URL (offer system.open_url to continue in the user's own browser).",
                 parameters: [
                     .string("goal", "What to achieve, in the user's words plus resolved details (e.g. absolute dates)", required: true, maxLength: 2000),
                     .boolean("new_conversation", "Start from a clean slate instead of continuing the previous browsing context", default: false),
@@ -142,12 +166,12 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
                 ]),
             ToolDescriptor(
                 name: "web.status", integration: id, title: "Browser agent status",
-                summary: "Whether the browser agent is ready: sidecar, Chrome connection, Laya model, text model.",
+                summary: "Whether the browser agent is ready: sidecar, browser engine, Laya model, text model.",
                 safety: .readOnly, timeout: 10),
             ToolDescriptor(
-                name: "web.connect", integration: id, title: "Connect Chrome",
-                summary: "Launch or attach to Google Chrome for the browser agent. 'managed' starts Chrome with Friday's own automation profile; 'existing' attaches to your running Chrome (you must allow remote debugging in Chrome).",
-                parameters: [.choice("mode", ["managed", "existing"], "How to connect", default: "managed")],
+                name: "web.connect", integration: id, title: "Connect the browser",
+                summary: "Start or switch the browser agent's engine. 'obscura' (default) is Friday's own headless browser, with no window; 'managed' starts Google Chrome with Friday's own automation profile; 'existing' attaches to your running Chrome (you must allow remote debugging). Use Chrome only when the user asks for it.",
+                parameters: [.choice("mode", ["obscura", "managed", "existing"], "Which browser to use", default: "obscura")],
                 safety: .modifying, timeout: 90),
             ToolDescriptor(
                 name: "web.cancel", integration: id, title: "Cancel the browser task",
@@ -155,8 +179,8 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
                 safety: .modifying, timeout: 15,
                 examples: [ToolExample("cancel the browser task", arguments: [:]), ToolExample("cancela la tarea del navegador", language: .es, arguments: [:])]),
             ToolDescriptor(
-                name: "web.focus", integration: id, title: "Show the agent's browser tab",
-                summary: "Brings the browser agent's current Chrome tab to the front.",
+                name: "web.focus", integration: id, title: "Show the agent's page",
+                summary: "Shows the page the browser agent is on: brings its Chrome tab to the front, or with Friday's windowless browser opens that page in the user's default browser.",
                 safety: .readOnly, timeout: 10),
             ToolDescriptor(
                 name: "web.current_task", integration: id, title: "Current browser task",
@@ -190,40 +214,79 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
 
     public func agentStatus() async -> WebAgentStatus {
         guard let transport = lock.withLock({ transport }) else {
-            return WebAgentStatus(sidecarRunning: false, chromeState: "disconnected", chromeMode: "managed", chromeInstalled: false, layaState: "missing", llmModel: "", llmReachable: false, busyTaskID: nil, error: "sidecar not running")
+            return WebAgentStatus(sidecarRunning: false, chromeState: "disconnected", chromeMode: "obscura", chromeInstalled: false, layaState: "missing", llmModel: "", llmReachable: false, busyTaskID: nil, error: "sidecar not running")
         }
         do {
             let status = try await transport.get("api/status", timeout: 30)
             let chrome = status["chrome"] ?? .null
             let code = chrome["error_code"]?.stringValue
             let chromeError = chrome["error"]?.stringValue
-            return WebAgentStatus(
+            var result = WebAgentStatus(
                 sidecarRunning: true, chromeState: chrome["state"]?.stringValue ?? "?", chromeMode: chrome["mode"]?.stringValue ?? "?",
                 chromeInstalled: chrome["installed"]?.boolValue ?? false, layaState: status["laya"]?["state"]?.stringValue ?? "?",
                 llmModel: status["llm"]?["model"]?.stringValue ?? "", llmReachable: status["llm"]?["reachable"]?.boolValue ?? false,
                 busyTaskID: status["busy_task_id"]?.stringValue, error: nil,
                 chromeErrorCode: code, chromeError: chromeError.map { WebAgentTexts.chromeError(code: code, fallback: $0, language: .en) })
+            if chrome["engine"]?.stringValue == "obscura" {
+                let process = chrome["process"] ?? .null
+                result.engineVersion = chrome["version"]?.stringValue
+                result.engineVerified = chrome["verified"]?.boolValue
+                result.engineMemoryMB = process["rss_mb"]?.intValue
+                result.engineStartupMs = process["startup_ms"]?.intValue
+                result.engineRestarts = process["restarts"]?.intValue
+                result.keepsBrowsingData = process["persistent_storage"]?.boolValue
+            }
+            return result
         } catch {
             return WebAgentStatus(sidecarRunning: true, chromeState: "?", chromeMode: "?", chromeInstalled: false, layaState: "?", llmModel: "", llmReachable: false, busyTaskID: nil, error: error.localizedDescription)
         }
     }
 
-    /// Launches or attaches to Chrome (Settings ▸ Browser ▸ Connect uses this directly; `web.connect` wraps it).
+    /// The most recent browser tasks, newest first (Settings ▸ Browser ▸ Recent tasks).
+    public func recentTasks(limit: Int = 20) async -> [WebTaskSummary] {
+        guard let transport = lock.withLock({ transport }),
+              let tasks = try? await transport.get("api/tasks?limit=\(max(1, min(limit, 200)))", timeout: 15).arrayValue else { return [] }
+        return tasks.compactMap { task in
+            guard let id = task["id"]?.stringValue else { return nil }
+            return WebTaskSummary(id: id, goal: task["goal"]?.stringValue ?? "", status: task["status"]?.stringValue ?? "?",
+                                  startedAt: task["started_at"]?.stringValue, elapsedMs: task["elapsed_ms"]?.intValue,
+                                  url: task["current"]?["url"]?.stringValue, errorCode: task["error_code"]?.stringValue)
+        }
+    }
+
+    /// Whether Friday's browser keeps cookies and site data between tasks (sign-ins survive; off = a clean slate each start).
+    public func setKeepsBrowsingData(_ keep: Bool) async throws {
+        guard let transport = lock.withLock({ transport }) else { throw Self.sidecarNotRunning(.en) }
+        _ = try await transport.put("api/settings", ["obscura": ["persistent_storage": .bool(keep)]], timeout: 15)
+    }
+
+    /// Forgets every cookie and site storage of Friday's browser (or Friday's Chrome profile). The caller confirms first.
+    public func clearBrowsingData() async throws {
+        guard let transport = lock.withLock({ transport }) else { throw Self.sidecarNotRunning(.en) }
+        _ = try await transport.post("api/chrome/reset-profile", ["confirm": true], timeout: 60)
+    }
+
+    /// Starts the browser engine or attaches to Chrome (Settings ▸ Browser ▸ Connect uses this directly; `web.connect` wraps it).
     public func connect(mode: String, language: Language) async throws -> ToolOutput {
         guard let transport = lock.withLock({ transport }) else { throw Self.sidecarNotRunning(language) }
         let result = try await transport.post("api/chrome/connect", ["mode": .string(mode)], timeout: 90)
         let state = result["state"]?.stringValue ?? "?"
         let ok = state == "connected"
+        let engine = WebAgentTexts.engineName(mode: mode, language: language)
         let message: String
         if ok {
-            message = language.pick("Chrome is connected (\(mode)).", "Chrome está conectado (\(mode)).")
+            message = mode == "obscura"
+                ? language.pick("Friday's browser is ready (Obscura \(result["version"]?.stringValue ?? "")).", "El navegador de Friday está listo (Obscura \(result["version"]?.stringValue ?? "")).")
+                : language.pick("Chrome is connected (\(mode)).", "Chrome está conectado (\(mode)).")
         } else if state == "awaiting_permission" {
             message = language.pick("Chrome is asking you to allow remote debugging. Click Allow in Chrome.", "Chrome te pide permitir la depuración remota. Pulsa Permitir en Chrome.")
         } else {
             let reason = WebAgentTexts.chromeError(code: result["error_code"]?.stringValue, fallback: result["error"]?.stringValue ?? state, language: language)
-            message = language.pick("Chrome is not connected: \(reason)", "Chrome no está conectado: \(reason)")
+            message = mode == "obscura"
+                ? language.pick("\(engine) is not ready: \(reason)", "\(engine) no está listo: \(reason)")
+                : language.pick("Chrome is not connected: \(reason)", "Chrome no está conectado: \(reason)")
         }
-        return ToolOutput(message: message, data: result, verification: ok ? .verified("chrome status reports connected") : .unverified(state))
+        return ToolOutput(message: message, data: result, verification: ok ? .verified("browser status reports connected") : .unverified(state))
     }
 
     public func execute(_ call: ValidatedToolCall, context: ExecutionContext) async throws -> ToolOutcome {
@@ -231,18 +294,32 @@ public final class WebAgentIntegration: AppIntegration, @unchecked Sendable {
         switch call.descriptor.name.rawValue {
         case "web.status":
             let status = await agentStatus()
+            let engine = WebAgentTexts.engineName(mode: status.chromeMode, language: context.language)
             var text = context.t(
-                "Chrome: \(status.chromeState) (\(status.chromeMode)), Laya: \(status.layaState), model: \(status.llmModel.isEmpty ? "none" : status.llmModel) (\(status.llmReachable ? "reachable" : "unreachable")).",
-                "Chrome: \(status.chromeState) (\(status.chromeMode)), Laya: \(status.layaState), modelo: \(status.llmModel.isEmpty ? "ninguno" : status.llmModel) (\(status.llmReachable ? "accesible" : "inaccesible")).")
+                "\(engine): \(status.chromeState), Laya: \(status.layaState), model: \(status.llmModel.isEmpty ? "none" : status.llmModel) (\(status.llmReachable ? "reachable" : "unreachable")).",
+                "\(engine): \(status.chromeState), Laya: \(status.layaState), modelo: \(status.llmModel.isEmpty ? "ninguno" : status.llmModel) (\(status.llmReachable ? "accesible" : "inaccesible")).")
             if let chromeError = status.chromeError, status.chromeState != "connected" {
                 text += " " + WebAgentTexts.chromeError(code: status.chromeErrorCode, fallback: chromeError, language: context.language)
             }
             return .done(ToolOutput(message: text, data: try JSONValue.encoding(status), verification: .notApplicable))
         case "web.connect":
-            return .done(try await connect(mode: call.string("mode") ?? "managed", language: context.language))
+            return .done(try await connect(mode: call.string("mode") ?? "obscura", language: context.language))
         case "web.focus":
             let result = try await transport.post("api/chrome/focus", nil, timeout: 10)
-            return .done(ToolOutput(message: context.t("Brought the browser tab to the front.", "He traído la pestaña del navegador al frente."), data: result, verification: .notApplicable))
+            guard result["engine"]?.stringValue == "obscura" else {
+                return .done(ToolOutput(message: context.t("Brought the browser tab to the front.", "He traído la pestaña del navegador al frente."), data: result, verification: .notApplicable))
+            }
+            // Friday's own browser has no window: show the same page in the user's browser (their session, not Friday's).
+            let tabs = result["tabs"]?.arrayValue ?? []
+            let page = (tabs.first { $0["active"]?.boolValue == true } ?? tabs.last)?["url"]?.stringValue
+            guard let page, let url = URL(string: page), ["http", "https"].contains(url.scheme ?? "") else {
+                return .done(ToolOutput(message: context.t("Friday's browser has no page open right now.", "El navegador de Friday no tiene ninguna página abierta ahora."), data: result, verification: .notApplicable))
+            }
+            let opener = lock.withLock { pageOpener }
+            guard let opener, await opener(url) else {
+                return .done(ToolOutput(message: context.t("Friday's browser works without a window. The page is \(page).", "El navegador de Friday funciona sin ventana. La página es \(page)."), data: result, verification: .notApplicable))
+            }
+            return .done(ToolOutput(message: context.t("Opened the page in your browser.", "He abierto la página en tu navegador."), data: result, verification: .verified("opened \(url.host ?? page)")))
         case "web.cancel":
             guard let taskID = lock.withLock({ runningTaskID }) else {
                 return .done(ToolOutput(message: context.t("No browser task is running.", "No hay ninguna tarea del navegador en marcha."), verification: .notApplicable))
@@ -493,9 +570,15 @@ struct TaskSession: Sendable {
     }
 
     /// A CAPTCHA, sign-in wall or other manual step: the user acts in Chrome and says Done (resume) or gives up (cancel).
+    /// With the windowless engine there is nothing to act in: the task stops there and its result offers the page.
     func handleNeedsUser(_ data: JSONValue, dedupeKey: String?) async {
         if let dedupeKey, !run.markHandled(dedupeKey) { return }
         let kind = data["kind"]?.stringValue ?? "manual"
+        if data["handoff"]?.stringValue == "open_in_browser" {
+            let message = WebAgentTexts.handoffMessage(kind: kind, host: data["host"]?.stringValue, language: language)
+            interaction.progress(BrowserProgress(kind: .status, taskID: taskID, title: message, detail: kind, url: data["url"]?.stringValue))
+            return
+        }
         let message = WebAgentTexts.manualMessage(kind: kind, message: data["message"]?.stringValue ?? "", host: data["host"]?.stringValue, language: language)
         let url = data["url"]?.stringValue
         interaction.progress(BrowserProgress(kind: .waitingForUser, taskID: taskID, title: message, detail: kind, url: url))
@@ -688,10 +771,45 @@ public enum WebAgentTexts {
         }
     }
 
-    /// A Chrome or sidecar problem for the user, from its stable code; unknown codes keep the sidecar's own text.
+    /// "Friday's browser" (Obscura) or "Chrome", for status lines.
+    public static func engineName(mode: String, language: Language) -> String {
+        mode == "obscura" ? language.pick("Friday's browser", "El navegador de Friday") : "Chrome"
+    }
+
+    /// A CAPTCHA or sign-in wall met by the windowless engine: Friday stops and offers the page in the user's browser.
+    public static func handoffMessage(kind: String, host: String?, language: Language) -> String {
+        let site = clean(host) ?? language.pick("The site", "El sitio")
+        switch kind {
+        case "captcha":
+            return language.pick("\(site) wants a human check. Friday doesn't get past those, so I stopped there; I can open the page in your browser.",
+                                 "\(site) pide una comprobación humana. Friday no se las salta, así que me he parado ahí; puedo abrir la página en tu navegador.")
+        case "login":
+            return language.pick("\(site) needs you to sign in. I stopped there; I can open the page in your browser so you can sign in.",
+                                 "\(site) necesita que inicies sesión. Me he parado ahí; puedo abrir la página en tu navegador para que entres.")
+        default:
+            return language.pick("\(site) needs a step only you can do. I stopped there; I can open the page in your browser.",
+                                 "\(site) necesita un paso que solo puedes hacer tú. Me he parado ahí; puedo abrir la página en tu navegador.")
+        }
+    }
+
+    /// A browser or sidecar problem for the user, from its stable code; unknown codes keep the sidecar's own text.
     public static func chromeError(code: String?, fallback: String?, language: Language) -> String {
         let text = clean(fallback)?.replacingOccurrences(of: "Jarvis", with: "Friday") ?? ""
         switch code {
+        case "obscura_not_installed":
+            return language.pick("Friday's browser engine is not installed yet. It installs itself on the first web task; check the internet connection.", "El motor de navegación de Friday aún no está instalado. Se instala solo en la primera tarea web; comprueba la conexión a internet.")
+        case "obscura_integrity":
+            return language.pick("Friday's browser engine failed its integrity check, so it was not run. Reinstall it from Settings ▸ Browser.", "El motor de navegación de Friday no superó la comprobación de integridad y no se ha ejecutado. Reinstálalo en Ajustes ▸ Navegador.")
+        case "obscura_exited":
+            return language.pick("Friday's browser engine stopped unexpectedly; it restarts on the next web task.", "El motor de navegación de Friday se detuvo inesperadamente; se reinicia en la siguiente tarea web.")
+        case "obscura_timeout":
+            return language.pick("Friday's browser engine did not start in time.", "El motor de navegación de Friday no arrancó a tiempo.")
+        case "obscura_unsupported":
+            return language.pick("Friday's browser engine has no build for this Mac.", "El motor de navegación de Friday no tiene versión para este Mac.")
+        case "needs_user_browser":
+            return text.isEmpty
+                ? language.pick("The site asks for a person (a CAPTCHA or sign-in), which Friday does not get past.", "El sitio pide una persona (un CAPTCHA o un inicio de sesión), y Friday no se lo salta.")
+                : text
         case "chrome_not_found":
             return language.pick("Google Chrome was not found. Install it or choose its location in Settings ▸ Browser.", "No se encontró Google Chrome. Instálalo o elige su ubicación en Ajustes ▸ Navegador.")
         case "not_chrome":

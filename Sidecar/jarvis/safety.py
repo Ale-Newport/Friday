@@ -145,12 +145,12 @@ CAPTCHA_HOSTS = ("recaptcha.net", "google.com/recaptcha", "hcaptcha.com", "chall
                  "funcaptcha.com", "geetest.com", "perimeterx.net", "datadome.co")
 CHALLENGE_TEXT = re.compile(
     r"(verify (?:that )?you(?:'| a)?re (?:a )?human|are you a (?:robot|human)|i'?m not a robot|unusual traffic from your|"
-    r"checking (?:if|that) the site connection is secure|just a moment\.\.\.|press (?:&|and) hold|"
+    r"checking (?:if|that) the site connection is secure|just a moment(?:\.\.\.|…)|press (?:&|and) hold|"
     r"complete the security check|confirm you are (?:a )?human|access denied|attention required|"
-    r"our systems have detected unusual traffic|"
+    r"our systems have detected unusual traffic|bot or not\?|sorry!?\s*the connection was interrupted|"
     # Spanish
     r"verifica (?:que )?(?:eres|que eres) (?:una persona|humano)|confirma que eres (?:una persona|humano)|no soy un robot|"
-    r"¿eres (?:un robot|humano)\??|acceso denegado|un momento\.\.\.|tráfico inusual|comprobando (?:si |que )?la conexión|"
+    r"¿eres (?:un robot|humano)\??|acceso denegado|un momento(?:\.\.\.|…)|tráfico inusual|comprobando (?:si |que )?la conexión|"
     r"completa (?:la|el) (?:verificación|comprobación) de seguridad|mantén pulsado|atención requerida)", re.I)
 LOGIN_TEXT = re.compile(
     r"\b(sign in to continue|log in to continue|please (?:sign|log) in|you must be (?:signed|logged) in|"

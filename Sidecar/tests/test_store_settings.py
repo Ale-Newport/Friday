@@ -40,7 +40,7 @@ def test_history_persists_across_restarts_and_unfinished_tasks_are_marked_failed
 def test_settings_have_defaults_validate_input_and_persist(tmp_path):
     store = Store(tmp_path / "t.db")
     settings = Settings(store, Secrets())
-    assert settings.get("chrome.mode") == "managed" and settings.get("llm.base_url").endswith("11434/v1") and settings.get("agent.confirm_sensitive") is True
+    assert settings.get("chrome.mode") == "obscura" and settings.get("llm.base_url").endswith("11434/v1") and settings.get("agent.confirm_sensitive") is True
     settings.update({"agent": {"max_steps": 20}, "llm": {"model": "qwen3:8b"}, "appearance": "dark"})
     for bad in ({"nope": 1}, {"agent": {"max_steps": 0}}, {"agent": {"max_steps": True}}, {"chrome": {"mode": "weird"}}, {"llm": {"provider": "skynet"}}):
         with pytest.raises(SettingsError):
@@ -65,3 +65,24 @@ def test_secrets_never_reach_the_database_or_the_public_settings(tmp_path, monke
     assert "sk-very-secret" not in json.dumps(raw) and "api_key" not in json.dumps(raw)
     secrets.delete("llm_api_key")
     assert settings.public()["llm"]["api_key_set"] is False
+
+
+def test_old_settings_move_from_managed_chrome_to_obscura_once(tmp_path):
+    from jarvis.settings import Settings
+    from jarvis.store import Store
+
+    store = Store(tmp_path / "db.sqlite")
+    store.save_setting("chrome", {"mode": "managed", "path": None, "keep_open_on_quit": False, "existing_debug_port": None})
+    assert Settings(store).get("chrome.mode") == "obscura"
+    # The user then chooses Chrome on purpose: that choice survives a restart.
+    Settings(store).update({"chrome": {"mode": "managed"}})
+    assert Settings(store).get("chrome.mode") == "managed"
+
+
+def test_the_users_own_chrome_is_kept_by_the_migration(tmp_path):
+    from jarvis.settings import Settings
+    from jarvis.store import Store
+
+    store = Store(tmp_path / "db.sqlite")
+    store.save_setting("chrome", {"mode": "existing", "path": None, "keep_open_on_quit": False, "existing_debug_port": None})
+    assert Settings(store).get("chrome.mode") == "existing"

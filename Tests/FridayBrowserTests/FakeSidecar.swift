@@ -49,6 +49,7 @@ actor FakeSidecar: SidecarTransport {
         if path == "api/conversations" { return ["id": "conv-1"] }
         if path.hasSuffix("/messages") { return ["task": ["id": .string(taskID)]] }
         if path.hasSuffix("/cancel") { task = ["status": "cancelled", "steps": []]; return task }
+        if path == "api/chrome/focus", let focusResponse { return focusResponse }
         return ["ok": true]
     }
 
@@ -57,6 +58,8 @@ actor FakeSidecar: SidecarTransport {
     // Test controls -----------------------------------------------------------------------------------------
 
     func setTask(_ value: JSONValue) { task = value }
+    var focusResponse: JSONValue?
+    func setFocusResponse(_ value: JSONValue) { focusResponse = value }
     func setPollFailures(_ count: Int) { pollFailuresLeft = count }
     func setPollAlwaysFails(_ value: Bool) { pollAlwaysFails = value }
     func setPollNotFound(_ value: Bool) { pollNotFound = value }

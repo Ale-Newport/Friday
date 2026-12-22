@@ -17,6 +17,7 @@ import httpx
 
 from . import __version__
 from . import chrome as chrome_mod
+from . import obscura as obscura_mod
 from .browser import BrowserSession
 from .events import EventBus, now_iso
 from .laya_engine import LayaEngine, check_support
@@ -94,6 +95,9 @@ class App:
         self.browser.custom_path = self.settings.get("chrome.path")
         self.browser.keep_open_on_quit = self.settings.get("chrome.keep_open_on_quit")
         self.browser.hint_port = self.settings.get("chrome.existing_debug_port")
+        self.browser.persistent_storage = bool(self.settings.get("obscura.persistent_storage"))
+        # Obscura refuses loopback and private-network addresses (its SSRF guard) unless the user allowed local URLs.
+        self.browser.allow_private_network = bool(self.settings.get("agent.allow_local_urls"))
 
     def _emit_system(self, type_: str, data: Any) -> None:
         self.bus.publish(type_, data)
@@ -106,7 +110,7 @@ class App:
         self.llm.configure(self._llm_config())
         if "laya" in patch:
             self.laya.set_model(self.settings.get("laya.model"))
-        if "chrome" in patch:
+        if {"chrome", "obscura", "agent"} & set(patch):
             self.apply_chrome_settings()
             self._emit_system("chrome.status", self.browser.status())
         return public
@@ -259,15 +263,24 @@ class App:
         except ValueError:
             major = 0
         add("macos", "macOS version", "ok" if major >= 14 else "error", f"macOS {mac or 'unknown'}" + ("" if major >= 14 else " — macOS 14 or newer is required."))
-        try:
-            install = chrome_mod.find_chrome(self.settings.get("chrome.path"))
-        except chrome_mod.ChromeError as error:
-            install = None
-            chrome_error = str(error)
+        if self.browser.mode == "obscura":
+            # Friday's own headless browser: no Chrome needed. A missing engine is installed (pinned and hash-checked)
+            # the first time a web task runs.
+            engine = obscura_mod.find_obscura(self.data_dir)
+            add("browser_engine", "Browser engine", "ok" if engine and engine.verified else "warn" if engine else "pending",
+                f"Obscura {engine.version} (headless, local)" + ("" if engine.verified else " — unverified build from FRIDAY_OBSCURA_BIN")
+                if engine else f"Obscura {obscura_mod.VERSION} is installed on first use (about 68 MB, checked against a pinned SHA-256).",
+                None if engine else ("install_browser", "Install now"))
         else:
-            chrome_error = "Google Chrome was not found in /Applications."
-        add("chrome", "Google Chrome", "ok" if install else "error",
-            f"Chrome {install.version} at {install.app}" if install else chrome_error, None if install else ("choose_chrome", "Choose Chrome…"))
+            try:
+                install = chrome_mod.find_chrome(self.settings.get("chrome.path"))
+            except chrome_mod.ChromeError as error:
+                install = None
+                chrome_error = str(error)
+            else:
+                chrome_error = "Google Chrome was not found in /Applications."
+            add("chrome", "Google Chrome", "ok" if install else "error",
+                f"Chrome {install.version} at {install.app}" if install else chrome_error, None if install else ("choose_chrome", "Choose Chrome…"))
         add("python", "Local engine", "ok", f"Python {sys.version.split()[0]} backend running (v{__version__}).")
         laya = self.laya.status()
         if laya["state"] == "unsupported":
@@ -293,10 +306,13 @@ class App:
         else:
             add("text_model", "Text model", "error", llm["error"] or "The text model is not reachable.", ("open_settings", "Open AI settings"))
         chrome_status = self.browser.status()
-        add("chrome_connection", "Chrome connection", "ok" if chrome_status["state"] == "connected" else "pending",
+        add("chrome_connection", "Browser connection" if self.browser.mode == "obscura" else "Chrome connection",
+            "ok" if chrome_status["state"] == "connected" else "pending",
             "Connected." if chrome_status["state"] == "connected" else "Not tested yet." if not chrome_status["error"] else chrome_status["error"],
             None if chrome_status["state"] == "connected" else ("connect_chrome", "Test connection"))
-        ready = all(c["status"] == "ok" for c in checks if c["id"] != "chrome_connection")
+        # The browser engine installs itself on first use, so "pending" there does not block onboarding.
+        ready = all(c["status"] == "ok" or (c["id"] == "browser_engine" and c["status"] == "pending")
+                    for c in checks if c["id"] != "chrome_connection")
         return {"checks": checks, "ready": ready}
 
     # Ollama --------------------------------------------------------------------------------------------------------------

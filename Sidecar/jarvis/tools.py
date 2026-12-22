@@ -40,6 +40,7 @@ ENGINE_REDIRECTS = {"google.": {"/goto", "/url"}, "bing.com": {"/ck/a"}, "duckdu
 ORDINALS = {"first": 1, "1st": 1, "top": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
             "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "7th": 7, "eighth": 8, "8th": 8, "ninth": 9, "9th": 9, "tenth": 10, "10th": 10}
 GOOGLE_NOISE_PATHS = ("/search", "/preferences", "/advanced_search", "/policies", "/intl/", "/webhp", "/imghp", "/setprefs", "/url?")
+HUNG_AFTER_S = 20.0  # for the log: an Obscura navigation this slow that rendered nothing was a hang
 CONSENT_BUTTONS = re.compile(r"^(reject all|decline all|deny all|decline|reject|no thanks|only necessary|necessary only|refuse all|"
                              r"reject non-essential|alles ablehnen|tout refuser|rechazar todo|rifiuta tutto)$", re.I)
 ERROR_PAGE = re.compile(r"(something went wrong|\boops\b|an error (?:has )?occurred|please try again|couldn.?t load|no results returned)", re.I)
@@ -127,11 +128,23 @@ class Tools:
         verdict = safety.check_url(url, allow_local=self.run.cfg("agent.allow_local_urls"), user_urls=self.run.user_urls)
         if not verdict.ok:
             raise NavigationError(verdict.reason)
+        started = time.monotonic()
         if new_tab or self.run.tab is None or self.run.tab.closed:
             self.run.tab = await self.s.browser.new_tab(url)
         else:
             await self.run.tab.goto(url)
         await self.settled()
+        page = self.run.page or {}
+        empty = not (page.get("text") or "").strip() and len(page.get("actions") or []) <= 1
+        if self.s.browser.mode == "obscura" and empty and not getattr(self.run, "engine_restarted", False):
+            # Nothing rendered. Obscura (0.2.9) can get stuck on a page — and once one page hangs, later pages in the
+            # same process may render blank too. A fresh engine costs ~0.1 s: try once more there, once per task. A
+            # second empty page is the site's answer and is reported as it is.
+            hung = time.monotonic() - started > HUNG_AFTER_S
+            log.warning("restarting Obscura after an empty%s page (%s)", ", never-loaded" if hung else "", url)
+            self.run.engine_restarted = True
+            self.run.tab = await self.s.browser.restart_engine(url)
+            await self.settled()
 
     async def settled(self) -> None:
         """Observe the page after a navigation, dismiss consent banners, pause for challenges."""

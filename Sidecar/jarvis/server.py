@@ -193,8 +193,8 @@ def create_app(core: App, token: str, port_getter=lambda: 0, on_shutdown=lambda:
     @api.post("/api/chrome/connect")
     async def chrome_connect(body: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
         mode = (body or {}).get("mode")
-        if mode and mode not in {"managed", "existing"}:
-            raise ApiError(400, "bad_mode", "mode must be managed or existing.")
+        if mode and mode not in {"obscura", "managed", "existing"}:
+            raise ApiError(400, "bad_mode", "mode must be obscura, managed or existing.")
         if core.running and not core.running.finished and mode and mode != core.browser.mode:
             raise ApiError(409, "task_running", "Finish or cancel the running task before switching modes.")
         if mode and mode != core.settings.get("chrome.mode"):
@@ -236,6 +236,18 @@ def create_app(core: App, token: str, port_getter=lambda: 0, on_shutdown=lambda:
             raise ApiError(400, "not_chrome", str(error)) from error
         await core.update_settings({"chrome": {"path": str(install.app)}})
         core.browser.install = install
+        return core.browser.status()
+
+    @api.post("/api/browser/install")
+    async def browser_install() -> dict[str, Any]:
+        """Download and verify the pinned Obscura build now, instead of on the first web task."""
+        from . import obscura
+
+        if obscura.find_obscura(core.data_dir) is None:
+            try:
+                await asyncio.to_thread(obscura.install, core.data_dir)
+            except obscura.ObscuraError as error:
+                raise ApiError(502, error.code, str(error)) from error
         return core.browser.status()
 
     # Laya + text model -----------------------------------------------------------------------------------------

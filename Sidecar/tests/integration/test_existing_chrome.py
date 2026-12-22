@@ -2,6 +2,7 @@
 ticked "Allow remote debugging"): Jarvis opens only its own tabs and leaves everything else alone."""
 
 import asyncio
+import os
 import socket
 import subprocess
 
@@ -19,6 +20,8 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+@pytest.mark.skipif(os.environ.get("FRIDAY_TEST_BROWSER", "obscura") == "obscura",
+                    reason="Chrome-only: opens a Chrome window; run with FRIDAY_TEST_BROWSER=managed")
 @pytest.mark.skipif(find_chrome() is None, reason="Google Chrome is not installed")
 async def test_existing_session_uses_only_its_own_tabs(site, tmp_path):
     install = find_chrome()

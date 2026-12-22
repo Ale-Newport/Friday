@@ -62,13 +62,13 @@ def test_status_and_onboarding_describe_the_machine(api):
     assert status["arch"] in {"arm64", "x86_64"} and {"chrome", "laya", "llm", "version", "mlx_supported"} <= set(status)
     checks = api.post("/api/onboarding/check", headers=AUTH).json()
     ids = [c["id"] for c in checks["checks"]]
-    assert ids == ["apple_silicon", "macos", "chrome", "python", "laya_model", "text_model", "chrome_connection"]
+    assert ids == ["apple_silicon", "macos", "browser_engine", "python", "laya_model", "text_model", "chrome_connection"]
     assert all(c["status"] in {"ok", "warn", "error", "pending"} for c in checks["checks"]) and isinstance(checks["ready"], bool)
 
 
 def test_settings_validate_and_persist_and_secrets_stay_out(api, core):
     settings = api.get("/api/settings", headers=AUTH).json()
-    assert settings["chrome"]["mode"] == "managed" and settings["llm"]["api_key_set"] is False
+    assert settings["chrome"]["mode"] == "obscura" and settings["llm"]["api_key_set"] is False
     updated = api.put("/api/settings", headers=AUTH, json={"agent": {"max_steps": 25}, "llm": {"model": "qwen3:8b"}}).json()
     assert updated["agent"]["max_steps"] == 25 and core.llm.config.model == "qwen3:8b"
     bad = api.put("/api/settings", headers=AUTH, json={"agent": {"max_steps": -1}})
@@ -106,7 +106,7 @@ def test_messages_are_validated_and_only_one_task_runs_at_a_time(api, core):
 
 
 def test_chrome_endpoints_validate_input(api):
-    assert api.get("/api/chrome/status", headers=AUTH).json()["mode"] == "managed"
+    assert api.get("/api/chrome/status", headers=AUTH).json()["mode"] == "obscura"
     assert api.post("/api/chrome/connect", headers=AUTH, json={"mode": "other"}).status_code == 400
     assert api.post("/api/chrome/reset-profile", headers=AUTH, json={}).status_code == 400
     assert api.put("/api/chrome/path", headers=AUTH, json={"path": "/Applications/Safari.app"}).status_code == 400

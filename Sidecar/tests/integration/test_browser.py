@@ -2,6 +2,7 @@
 dialogs, freshness and cover checks."""
 
 import asyncio
+import os
 
 import pytest
 
@@ -52,6 +53,10 @@ async def test_shadow_dom_controls_are_observed_and_clickable(chrome, site):
     await chrome.close_tab(tab)
 
 
+@pytest.mark.xfail(
+    os.environ.get("FRIDAY_TEST_BROWSER", "obscura") == "obscura", strict=True,
+    reason="Obscura 0.2.9 blocks a same-origin child frame's access to parent.document (SecurityError); "
+    "the click itself reaches the frame — see docs/OBSCURA_COMPATIBILITY.md")
 async def test_same_origin_iframe_controls_are_observed_and_clickable(chrome, site):
     tab, page = await open_tab(chrome, f"{site.url}/frame")
     assert page["frames"] == 1
@@ -64,7 +69,12 @@ async def test_same_origin_iframe_controls_are_observed_and_clickable(chrome, si
 async def test_a_popup_tab_is_adopted(chrome, site):
     tab, page = await open_tab(chrome, f"{site.url}/popup")
     await tab.act(find(page, "Open details"), page)
-    await tab.observe()
+    landed = await tab.observe()
+    if chrome.mode == "obscura":
+        # Obscura opens a target=_blank link in the same tab: the agent is on the target page either way.
+        assert landed["title"] == "Popup target"
+        await chrome.close_tab(tab)
+        return
     for _ in range(40):
         popups = chrome.take_popups()
         if popups:

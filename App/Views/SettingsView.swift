@@ -329,6 +329,8 @@ struct IntelligenceSettingsView: View {
 
 struct BrowserSettings: View {
     @Environment(AppModel.self) private var model
+    @State private var showChrome = false
+
     var body: some View {
         Form {
             Section(model.t("Browser agent", "Agente de navegación")) {
@@ -339,25 +341,96 @@ struct BrowserSettings: View {
                     Button(model.t("Refresh", "Actualizar")) { Task { await model.refreshWebStatus() } }
                 }
                 if let status = model.webStatus {
-                    LabeledContent("Chrome", value: "\(status.chromeState) (\(status.chromeMode))" + (status.chromeInstalled ? "" : model.t(" — not installed", " — no instalado")))
                     LabeledContent("Laya", value: status.layaState)
                     LabeledContent(model.t("Planning model", "Modelo de planificación"), value: status.llmModel.isEmpty ? "—" : status.llmModel + (status.llmReachable ? "" : " (unreachable)"))
                     if let error = status.error { Text(error).foregroundStyle(.red).font(.caption) }
                 }
+            }
+            Section(model.t("Browser", "Navegador")) {
+                if let status = model.webStatus {
+                    LabeledContent(model.t("Engine", "Motor"), value: engineText(status))
+                    LabeledContent(model.t("State", "Estado"), value: stateText(status))
+                    if status.usesFridaysBrowser {
+                        if let verified = status.engineVerified {
+                            LabeledContent(model.t("Integrity", "Integridad"), value: verified
+                                ? model.t("Matches the pinned build", "Coincide con la versión fijada")
+                                : model.t("Not verified — it will not run", "Sin verificar — no se ejecutará"))
+                        }
+                        if let memory = status.engineMemoryMB {
+                            LabeledContent(model.t("Memory", "Memoria"), value: "\(memory) MB" + (status.engineStartupMs.map { model.t(" · started in \($0) ms", " · arrancó en \($0) ms") } ?? ""))
+                        }
+                        Toggle(model.t("Keep cookies and sign-ins between tasks", "Conservar cookies y sesiones entre tareas"), isOn: Binding(
+                            get: { status.keepsBrowsingData ?? true }, set: { model.setKeepsBrowsingData($0) }))
+                    }
+                    if status.chromeState != "connected", let problem = status.chromeError {
+                        Text(WebAgentTexts.chromeError(code: status.chromeErrorCode, fallback: problem, language: model.language)).foregroundStyle(.red).font(.caption)
+                    }
+                }
                 HStack {
-                    Button(model.t("Connect Chrome (Friday profile)", "Conectar Chrome (perfil de Friday)")) { model.connectChrome(mode: "managed") }
-                    Button(model.t("Attach to running Chrome", "Usar el Chrome abierto")) { model.connectChrome(mode: "existing") }
+                    Button(model.t("Test the browser", "Probar el navegador")) { model.connectChrome(mode: model.webStatus?.chromeMode ?? "obscura") }
+                    Button(model.t("Clear browsing data…", "Borrar datos de navegación…")) { model.clearBrowsingData() }
                 }
                 .disabled(model.composition.sidecar == nil)
-                if let status = model.webStatus, status.chromeState != "connected", let problem = status.chromeError {
-                    Text(WebAgentTexts.chromeError(code: status.chromeErrorCode, fallback: problem, language: model.language)).foregroundStyle(.red).font(.caption)
-                }
-                Text(model.t("Friday drives Google Chrome through the DevTools Protocol with its own automation profile, so your normal windows stay untouched. Logins persist in that profile. Purchases, sends and deletions pause for your approval; CAPTCHAs and sign-ins are left to you.", "Friday maneja Google Chrome mediante el protocolo DevTools con su propio perfil de automatización; tus ventanas normales no se tocan. Las sesiones iniciadas se conservan en ese perfil. Compras, envíos y borrados esperan tu aprobación; los CAPTCHA e inicios de sesión te los deja a ti."))
+                Text(model.t("Friday browses with its own headless browser (Obscura), in the background and without windows. It needs no Google Chrome. It only listens on this Mac, behind a per-launch key, and stops with Friday. Purchases, sends and deletions wait for your approval; when a site asks for a CAPTCHA or a sign-in, Friday stops and can open the page in your own browser.",
+                             "Friday navega con su propio navegador sin interfaz (Obscura), en segundo plano y sin ventanas. No necesita Google Chrome. Solo escucha en este Mac, protegido con una clave por arranque, y se detiene con Friday. Compras, envíos y borrados esperan tu aprobación; si un sitio pide un CAPTCHA o iniciar sesión, Friday se detiene y puede abrir la página en tu navegador."))
                     .font(.caption).foregroundStyle(.secondary)
+                DisclosureGroup(model.t("Use Google Chrome instead", "Usar Google Chrome en su lugar"), isExpanded: $showChrome) {
+                    HStack {
+                        Button(model.t("Friday's browser", "Navegador de Friday")) { model.connectChrome(mode: "obscura") }
+                        Button(model.t("Chrome (Friday profile)", "Chrome (perfil de Friday)")) { model.connectChrome(mode: "managed") }
+                        Button(model.t("My open Chrome", "Mi Chrome abierto")) { model.connectChrome(mode: "existing") }
+                    }
+                    .disabled(model.composition.sidecar == nil)
+                    Text(model.t("Only if a site needs a real Chrome: Friday then drives Chrome through the DevTools Protocol, in its own profile or in your open Chrome (you allow remote debugging). Friday never switches to Chrome on its own.",
+                                 "Solo si un sitio necesita un Chrome real: Friday maneja entonces Chrome mediante DevTools, con su propio perfil o con tu Chrome abierto (tú permites la depuración remota). Friday nunca cambia a Chrome por su cuenta."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if !model.recentWebTasks.isEmpty {
+                Section(model.t("Recent web tasks", "Tareas web recientes")) {
+                    ForEach(model.recentWebTasks) { task in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(task.goal).lineLimit(2)
+                            Text([taskStatusText(task.status), task.elapsedMs.map { String(format: "%.1f s", Double($0) / 1000) }, task.url.flatMap { URL(string: $0)?.host }]
+                                .compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
             }
         }
         .formStyle(.grouped)
         .task { await model.refreshWebStatus() }
+    }
+
+    func engineText(_ status: WebAgentStatus) -> String {
+        switch status.chromeMode {
+        case "obscura": return "Obscura " + (status.engineVersion ?? "") + model.t(" (Friday's own, headless)", " (propio de Friday, sin interfaz)")
+        case "managed": return model.t("Google Chrome, Friday profile", "Google Chrome, perfil de Friday") + (status.chromeInstalled ? "" : model.t(" — not installed", " — no instalado"))
+        case "existing": return model.t("Your open Google Chrome", "Tu Google Chrome abierto")
+        default: return status.chromeMode
+        }
+    }
+
+    func stateText(_ status: WebAgentStatus) -> String {
+        switch status.chromeState {
+        case "connected": return model.t("Running", "En marcha")
+        case "disconnected": return status.usesFridaysBrowser ? model.t("Idle — starts with the next web task", "En reposo — arranca con la siguiente tarea web") : model.t("Not connected", "No conectado")
+        case "connecting": return model.t("Starting…", "Arrancando…")
+        default: return status.chromeState
+        }
+    }
+
+    func taskStatusText(_ status: String) -> String {
+        switch status {
+        case "done": return model.t("Done", "Hecho")
+        case "partial": return model.t("Partial", "Parcial")
+        case "failed": return model.t("Failed", "Falló")
+        case "cancelled": return model.t("Cancelled", "Cancelada")
+        case "running", "queued": return model.t("Running", "En curso")
+        case "waiting_user": return model.t("Waiting for you", "Esperándote")
+        default: return status
+        }
     }
 
     var sidecarText: String {

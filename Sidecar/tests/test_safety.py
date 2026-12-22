@@ -58,6 +58,10 @@ def test_generic_buttons_on_a_payment_page_count_as_payment():
     ({"url": "https://x.es/", "text": "Inicia sesión para continuar con tu pedido", "title": ""}, "login"),
     ({"url": "https://x.es/", "text": "Debes iniciar sesión para ver esta página", "title": ""}, "login"),
     ({"url": "https://x.es/", "text": "Un artículo normal y corriente " * 200, "title": "Noticias"}, None),
+    # Block pages seen in the Obscura/Chrome compatibility run (December 2026)
+    ({"url": "https://shop.es/", "text": "Verificando…", "title": "Un momento…"}, "captcha"),
+    ({"url": "https://hotels.test/", "text": "", "title": "Bot or Not?"}, "captcha"),
+    ({"url": "https://air.test/", "text": "", "title": "Sorry!The connection was interrupted due to a problem"}, "captcha"),
 ])
 def test_challenge_detection_pauses_instead_of_bypassing(page, kind):
     found = safety.detect_challenge(page)

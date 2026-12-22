@@ -16,7 +16,10 @@ SECRET_NAMES = {"llm_api_key"}
 
 DEFAULTS: dict[str, Any] = {
     "appearance": "system",
-    "chrome": {"mode": "managed", "path": None, "keep_open_on_quit": False, "existing_debug_port": None},
+    # The browser engine: "obscura" (Friday's own headless browser, the default) or, only by the user's choice, Chrome
+    # ("managed": a separate automation profile; "existing": the user's running Chrome).
+    "chrome": {"mode": "obscura", "path": None, "keep_open_on_quit": False, "existing_debug_port": None},
+    "obscura": {"persistent_storage": True},
     "llm": {"provider": "ollama", "base_url": PRESETS["ollama"], "model": "", "json_mode": "auto", "reasoning": "off", "api": "chat"},
     "laya": {"model": DEFAULT_MODEL},
     "agent": {"max_steps": 60, "max_minutes": 10, "confirm_sensitive": True, "allow_local_urls": False, "screenshots": "on_demand",
@@ -25,7 +28,7 @@ DEFAULTS: dict[str, Any] = {
 
 ENUMS = {
     "appearance": {"system", "light", "dark"},
-    "chrome.mode": {"managed", "existing"},
+    "chrome.mode": {"obscura", "managed", "existing"},
     "llm.provider": {"ollama", "lmstudio", "openrouter", "openai", "custom"},
     "llm.json_mode": {"auto", "on", "off"},
     "llm.reasoning": {"default", "off"},
@@ -33,7 +36,7 @@ ENUMS = {
     "agent.screenshots": {"off", "on_demand", "per_step"},
 }
 TYPES = {
-    "chrome.path": (str, type(None)), "chrome.keep_open_on_quit": (bool,), "chrome.existing_debug_port": (int, type(None)),
+    "chrome.path": (str, type(None)), "chrome.keep_open_on_quit": (bool,), "obscura.persistent_storage": (bool,), "chrome.existing_debug_port": (int, type(None)),
     "llm.base_url": (str,), "llm.model": (str,), "laya.model": (str,),
     "agent.max_steps": (int,), "agent.max_minutes": (int, float), "agent.confirm_sensitive": (bool,), "agent.allow_local_urls": (bool,),
     "agent.upload_folders": (list,),
@@ -116,18 +119,39 @@ def merge(base: dict[str, Any], patch: dict[str, Any], path: str = "") -> dict[s
     return base
 
 
+SCHEMA = 2
+
+
+def migrate(saved: dict[str, Any]) -> dict[str, Any]:
+    """Settings saved by older versions. 1 → 2: the browser moved to Obscura; "managed" Chrome was the old default, so
+    it becomes Obscura, while the user's explicit choice of their own running Chrome ("existing") is kept."""
+    saved = copy.deepcopy(saved)
+    if int(saved.get("schema", 1)) < 2:
+        chrome = saved.get("chrome")
+        if isinstance(chrome, dict) and chrome.get("mode") == "managed":
+            chrome["mode"] = "obscura"
+    saved.pop("schema", None)
+    return saved
+
+
 class Settings:
     def __init__(self, store: Any, secrets: Secrets | None = None):
         self.store = store
         self.secrets = secrets or Secrets()
         self.data = copy.deepcopy(DEFAULTS)
-        saved = store.load_settings()
+        raw = store.load_settings()
+        saved = migrate(raw)
         for key, value in saved.items():
             if key in self.data:
                 try:
                     merge(self.data, {key: value})
                 except SettingsError as error:
                     log.warning("ignoring invalid saved setting %s: %s", key, error)
+        if int(raw.get("schema", 1)) < SCHEMA:
+            # Persist the migration once, so a later explicit choice (Chrome after all) is never migrated again.
+            for key, value in self.data.items():
+                store.save_setting(key, value)
+            store.save_setting("schema", SCHEMA)
 
     def get(self, path: str) -> Any:
         node: Any = self.data

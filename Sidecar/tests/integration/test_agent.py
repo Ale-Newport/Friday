@@ -278,6 +278,14 @@ async def test_a_captcha_pauses_the_task_until_the_user_resumes(harness, site):
             needs = event["data"]
             break
     assert needs and needs["kind"] == "captcha"
+    if harness.chrome.mode == "obscura":
+        # No window to solve it in, and Friday never solves or bypasses it: the task stops at the check and the host
+        # offers to open the page in the user's own browser.
+        assert needs["handoff"] == "open_in_browser" and needs["url"].endswith("/captcha")
+        await asyncio.wait_for(task, 60)
+        assert run.status in {"partial", "failed"} and not site.captcha_solved
+        assert "pricing is 10 dollars" not in " ".join(n.text for n in run.notes)
+        return
     assert run.status == "waiting_user" and run.waiting["kind"] == "captcha"
     await asyncio.sleep(0.5)
     assert run.status == "waiting_user"  # it does not try to get past the check
@@ -319,3 +327,18 @@ async def test_download_needs_approval_and_saves_the_file(harness, site, tmp_pat
     await asyncio.wait_for(task, 60)
     files = next(c for c in run.result["cards"] if c["type"] == "files")["items"]
     assert files[0]["name"] == "report.txt" and open(files[0]["path"]).read() == "report contents\n"
+
+
+async def test_a_page_that_never_loads_gets_one_retry_on_a_fresh_engine(harness, site, monkeypatch):
+    if harness.chrome.mode != "obscura":
+        pytest.skip("Obscura only")
+    from jarvis import tools
+
+    monkeypatch.setattr(tools, "HUNG_AFTER_S", 0.5)  # only the log line depends on it
+    site.hang_count = 0
+    restarts = harness.chrome.obscura.restarts
+    llm = ScriptedLLM({"plan": lambda user: plan([{"tool": "goto", "url": f"{site.url}/hang-once"}, {"tool": "read"}], "answer")})
+    run = await harness.run("Open the hours page and tell me the opening hours.", llm)
+    assert run.status == "done", run.error
+    assert harness.chrome.obscura.restarts == restarts + 1 and site.hang_count == 2
+    assert "9 to 5" in " ".join(n.text for n in run.notes)

@@ -1,0 +1,7 @@
+# Obscura (https://github.com/h4ckf0r0day/obscura, Apache-2.0) — Friday's headless browser. Pinned release: the
+# archive's SHA-256 is the one in the release's SHA256SUMS; the binary's is checked again before every launch
+# (Sidecar/jarvis/obscura.py). To update: change all three values together, then re-run the compatibility suite
+# (docs/OBSCURA_COMPATIBILITY.md).
+VERSION 0.2.9
+ARCHIVE arm64 obscura-aarch64-macos.tar.gz 4b3dbc9326c935954c6e7f7f119d5e0919b7e9c8647e713f415b87bd036813ca
+BINARY arm64 16a5ab8e7147841eba6645bb0fc47374c9e9184edb0b54f8bfd0efbd343a0b83

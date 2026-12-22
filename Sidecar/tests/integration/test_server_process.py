@@ -1,5 +1,6 @@
 """The real backend as the desktop shell runs it: a subprocess that prints one ready line, authenticates every call, runs a task in
-real Chrome and exits cleanly (closing the Chrome it launched) when asked."""
+its browser (Obscura by default, real Chrome with FRIDAY_TEST_BROWSER=managed) and exits cleanly — closing the browser it started —
+when asked."""
 
 import asyncio
 import json
@@ -11,17 +12,20 @@ import time
 import httpx
 import pytest
 import websockets
+from conftest import VENDORED_OBSCURA
 
 from jarvis.chrome import find_chrome
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
+BROWSER = os.environ.get("FRIDAY_TEST_BROWSER", "obscura")
 
 
-@pytest.mark.skipif(find_chrome() is None, reason="Google Chrome is not installed")
+@pytest.mark.skipif(find_chrome() is None if BROWSER != "obscura" else not VENDORED_OBSCURA.exists(),
+                    reason="the browser under test is not installed")
 async def test_the_packaged_style_sidecar_lifecycle(site, tmp_path):
     token = "a1" * 32
     env = {**os.environ, "JARVIS_TOKEN": token, "JARVIS_DATA_DIR": str(tmp_path / "data"), "JARVIS_DOWNLOADS_DIR": str(tmp_path / "dl"),
-           "JARVIS_PORT": "0", "PYTHONUNBUFFERED": "1"}
+           "JARVIS_PORT": "0", "PYTHONUNBUFFERED": "1", "FRIDAY_OBSCURA_BIN": str(VENDORED_OBSCURA)}
     proc = subprocess.Popen([sys.executable, "-m", "jarvis.server"], env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     try:
         ready = json.loads(await asyncio.get_running_loop().run_in_executor(None, proc.stdout.readline))
@@ -32,6 +36,8 @@ async def test_the_packaged_style_sidecar_lifecycle(site, tmp_path):
             assert (await http.get("/health")).json()["status"] == "ready"
             assert (await httpx.AsyncClient().get(f"{base}/api/status")).status_code == 401
             await http.put("/api/settings", json={"agent": {"allow_local_urls": True}})  # the fixture site is on loopback
+            if BROWSER != "obscura":
+                await http.put("/api/settings", json={"chrome": {"mode": BROWSER}})
             conversation = (await http.post("/api/conversations", json={})).json()
             events = []
 
@@ -72,8 +78,9 @@ async def test_the_packaged_style_sidecar_lifecycle(site, tmp_path):
         while time.time() < deadline and any(str(tmp_path / "data") in line for line in os.popen("ps -axo command").read().splitlines()
                                               if "Google Chrome" in line and "--type=" not in line):
             await asyncio.sleep(0.3)
-        leftover = [line for line in os.popen("ps -axo command").read().splitlines() if str(tmp_path / "data") in line and "--type=" not in line and "chrome-profile" in line]
-        assert not leftover, "the managed Chrome must be closed with the app"
+        leftover = [line for line in os.popen("ps -axo command").read().splitlines() if str(tmp_path / "data") in line and "--type=" not in line
+                    and ("chrome-profile" in line or "obscura" in line)]
+        assert not leftover, "the browser Friday started must be closed with the app"
     finally:
         if proc.poll() is None:
             proc.kill()

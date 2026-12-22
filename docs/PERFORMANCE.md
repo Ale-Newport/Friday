@@ -72,9 +72,14 @@ in the common case) and asks faster-whisper `small` in the sidecar (`/api/stt/ch
 Laya or a local model on the GPU) otherwise, within a 2.5 s budget. Live, "¿cuánto es diecisiete por veinticuatro?"
 now reaches `utilities.calculate`.
 
-Not adopted: **obscura** (a from-scratch Rust/V8 browser engine). It speaks CDP, but it is pre-1.0 with a single
-maintainer, built for bot-detection evasion (spoofed Windows Chrome fingerprint), unsigned binaries, and by its own
-account weak on heavy sites (Amazon, airlines, rich editors) — Chrome stays the browser agent's engine.
+Not adopted in November 2026: **obscura** (a from-scratch Rust/V8 browser engine). It speaks CDP, but it was pre-1.0
+with a single maintainer, built for bot-detection evasion (spoofed Windows Chrome fingerprint), unsigned binaries, and
+by its own account weak on heavy sites (Amazon, airlines, rich editors).
+
+*Re-evaluated in December 2026 (0.2.9) and adopted as the default engine:* stealth is now opt-in and never enabled by
+Friday (honest `Friday/1.0` user agent); the binary is pinned by SHA-256 and sealed into the app; heavy sites load
+(Amazon, Iberia, Ryanair, Booking) but slower than Chrome; it costs 23 MB and 0 % CPU idle against Chrome's 581 MB and
+starts in 0.1 s. Measurements, the remaining gaps and the adapters: `OBSCURA_COMPATIBILITY.md`, `OBSCURA_MIGRATION.md`.
 
 ### Local model sizing (Ollama, qwen2.5 7B q4, 8k default window)
 

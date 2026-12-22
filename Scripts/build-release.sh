@@ -49,6 +49,7 @@ cp Vendor/SherpaOnnx/LICENSE.onnxruntime "$STAGE/Licenses/onnxruntime-LICENSE.tx
 cp Vendor/Speech/kokoro-multi-lang-v1_0/LICENSE "$STAGE/Licenses/kokoro-LICENSE.txt"
 cp Vendor/Speech/piper-es_ES-miro-high/README.md "$STAGE/Licenses/piper-es_ES-miro-README-CC-BY-NC-SA-4.0.md"
 cp Sidecar/NOTICE "$STAGE/Licenses/sidecar-NOTICE.txt"
+if [[ -f Vendor/Obscura/LICENSE ]]; then cp Vendor/Obscura/LICENSE "$STAGE/Licenses/obscura-LICENSE.txt"; fi
 (cd Sidecar && uv run --quiet python ../Scripts/collect-licenses.py "$STAGE/Licenses/python-packages.md")
 cp docs/INSTALL.md "$STAGE/INSTALL.md"
 cat > "$STAGE/Licenses/SOURCE.md" <<EOF

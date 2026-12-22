@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -81,10 +82,15 @@ class FakeBrowser:
         self.reconnect_fails = False
         self.error = None
         self.error_code = None
+        self.idle_closed: dict[str, str] = {}
 
     @property
     def connected(self) -> bool:
         return self.state == "connected"
+
+    @contextmanager
+    def hold(self):
+        yield
 
     def simulate_drop(self) -> None:
         self.state = "disconnected"

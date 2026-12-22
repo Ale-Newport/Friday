@@ -91,6 +91,25 @@ if [[ -f "${VENDOR}/lib/libpv_porcupine.dylib" && -f "${VENDOR}/models/porcupine
   sign "${FRAMEWORKS}/libpv_porcupine.dylib"
 fi
 
+# --- Obscura: the browser engine (Release; the Debug app runs Vendor/Obscura/obscura in place) -----------------------
+# Its pinned SHA-256 is checked before it is copied: signing it into the bundle changes the file's hash, after which
+# the app's own signature is what protects it (Sidecar/jarvis/obscura.py trusts a signed copy inside Friday.app).
+OBSCURA="${SRCROOT}/Vendor/Obscura"
+if [[ "${CONFIGURATION:-Debug}" == "Release" && -x "${OBSCURA}/obscura" ]]; then
+  expected=$(awk '$1=="BINARY" && $2=="arm64"{print $3}' "${OBSCURA}/obscura.lock")
+  actual=$(shasum -a 256 "${OBSCURA}/obscura" | awk '{print $1}')
+  if [[ -z "${expected}" || "${actual}" != "${expected}" ]]; then
+    echo "error: Vendor/Obscura/obscura does not match its pinned SHA-256 (${actual}); run Scripts/fetch-obscura.sh again." >&2
+    exit 1
+  fi
+  mkdir -p "${APP}/Contents/Helpers"
+  cp -f "${OBSCURA}/obscura" "${APP}/Contents/Helpers/obscura"
+  sign "${APP}/Contents/Helpers/obscura"
+  echo "Embedded Obscura $(awk '$1=="VERSION"{print $2}' "${OBSCURA}/obscura.lock") (checked against its pinned SHA-256)"
+elif [[ "${CONFIGURATION:-Debug}" == "Release" ]]; then
+  echo "note: Vendor/Obscura/obscura not found — run Scripts/fetch-obscura.sh to embed the browser engine (otherwise Friday downloads the pinned build on first use)."
+fi
+
 # --- Browser sidecar (packaged PyInstaller build, Release) ---------------------------------------------------------
 SIDECAR_DIST="${SRCROOT}/Sidecar/dist/jarvis-backend"
 if [[ "${CONFIGURATION:-Debug}" == "Release" && -x "${SIDECAR_DIST}/jarvis-backend" ]]; then

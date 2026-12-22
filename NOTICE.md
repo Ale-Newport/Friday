@@ -34,6 +34,12 @@ Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). 
 * FastAPI/Starlette/uvicorn (BSD), httpx (BSD), websockets (BSD), huggingface-hub (Apache-2.0), keyring (MIT),
   pydantic (MIT), MLX (MIT), certifi and tqdm (MPL-2.0, unmodified) — sidecar dependencies; the release zip's
   `Licenses/python-packages.md` lists every bundled package with its licence text.
+* **Obscura** 0.2.9 (Apache-2.0, github.com/h4ckf0r0day/obscura) — the browser agent's headless engine, the unmodified
+  release binary `obscura-aarch64-macos`, downloaded and verified by `Scripts/fetch-obscura.sh` (pinned SHA-256) and
+  embedded in release builds as `Contents/Helpers/obscura`; licence text in `Vendor/Obscura/LICENSE` (the release zip's
+  `Licenses/obscura-LICENSE.txt`). The binary statically includes V8 (BSD-3-Clause) and Rust crates under the
+  permissive licences Obscura's `deny.toml` admits (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, MPL-2.0, BSL-1.0,
+  CDLA-Permissive-2.0, IJG); their source is the project's `v0.2.9` tag.
 * **edge-tts** (LGPL-3.0; one file MIT) — the online neural voices in the sidecar. The release app ships it as plain,
   replaceable `.py` files.
 

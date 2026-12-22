@@ -38,8 +38,9 @@ class CDPClosed(CDPError):
 
 
 class CDPConnection:
-    def __init__(self, url: str):
+    def __init__(self, url: str, headers: dict[str, str] | None = None):
         self.url = url
+        self.headers = headers or {}  # Obscura's bearer token; Chrome needs none
         self._ws: ClientConnection | None = None
         self._next_id = 0
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
@@ -57,6 +58,7 @@ class CDPConnection:
         answers, so callers that expect it pass open_timeout=None and cancel the task themselves."""
         self._ws = await websockets.connect(
             self.url,
+            additional_headers=self.headers or None,
             max_size=64 * 1024 * 1024,
             open_timeout=open_timeout,
             ping_interval=None,  # Chrome does not answer protocol pings reliably while busy

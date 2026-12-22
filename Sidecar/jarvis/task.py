@@ -53,6 +53,14 @@ class UserDenied(Exception):
     pass
 
 
+class NeedsUserBrowser(Exception):
+    """A page needs a person (CAPTCHA, sign-in) and the headless engine has no window for one: the task stops there."""
+
+    def __init__(self, message: str, url: str):
+        super().__init__(message)
+        self.url = url
+
+
 @dataclass
 class Note:
     kind: str  # page | records | images | download
@@ -264,12 +272,22 @@ class TaskRun:
         return approved
 
     async def handle_challenge(self, page: dict[str, Any]) -> bool:
-        """CAPTCHA / bot check / sign-in wall: stop, let the user act in Chrome, continue when they say so."""
+        """CAPTCHA / bot check / sign-in wall: stop, let the user act in Chrome, continue when they say so.
+
+        Obscura has no window to act in: Friday never solves or bypasses the check, so the task stops at the page and
+        the host app offers to open it in the user's default browser (`handoff`)."""
         reloaded = False
         for _ in range(4):
             found = safety.detect_challenge(page)
             if not found:
                 return True
+            if self.services.browser.mode == "obscura":
+                kind, message = found
+                host = urlparse(page["url"]).hostname or "the site"
+                self.emit("needs_user", {"kind": kind, "message": message, "url": page["url"], "wait_id": str(uuid.uuid4()),
+                                         "language": self.language, "host": host, "handoff": "open_in_browser"})
+                raise NeedsUserBrowser(f"{host} asks for a person ({kind}); Friday does not get past that. "
+                                       f"Open the page in your browser to continue: {page['url']}", page["url"])
             kind, message = found
             # A fresh id per prompt: the same challenge may come back after the user tried, and the host must ask again.
             wait = {"kind": kind, "message": message, "url": page["url"], "wait_id": str(uuid.uuid4()), "language": self.language,
@@ -392,6 +410,10 @@ class TaskRun:
     # Main loop ----------------------------------------------------------------------------------------------------
 
     async def run(self) -> None:
+        with self.services.browser.hold():
+            await self._run()
+
+    async def _run(self) -> None:
         self._t0 = time.perf_counter()
         self.services.browser.metrics = type(self.services.browser.metrics)()
         self.set_status("running")
@@ -412,6 +434,10 @@ class TaskRun:
             self.error = str(error)
             self.error_code = "budget_exceeded"
             final_state = "partial"
+        except NeedsUserBrowser as error:
+            self.error = str(error)
+            self.error_code = "needs_user_browser"
+            final_state = "partial"
         except (LlmError, LayaUnavailable, BrowserNotConnected) as error:
             self.error = str(error)
             self.error_code = error.code if isinstance(error, BrowserNotConnected) else ("llm_error" if isinstance(error, LlmError) else "laya_unavailable")
@@ -429,11 +455,15 @@ class TaskRun:
     async def prepare(self) -> None:
         browser = self.services.browser
         if not browser.connected:
-            async with self.step("tab", "Connecting to Chrome…"):
+            async with self.step("tab", "Starting the browser…" if browser.mode == "obscura" else "Connecting to Chrome…"):
                 await browser.ensure_connected()
         tab = browser.get_tab(self.ctx.tab_id)
         if tab is None or tab.closed:
-            tab = await browser.new_tab("about:blank")
+            # The engine was stopped while idle: reopen the page the conversation was on.
+            resume = browser.idle_closed.pop(self.ctx.tab_id, None) if self.ctx.tab_id else None
+            tab = await browser.new_tab(resume or "about:blank")
+        else:
+            await tab.unpark()
         self.tab = tab
         browser.active = tab
         self.ctx.tab_id = tab.id

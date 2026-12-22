@@ -58,6 +58,7 @@ final class AppModel {
     private(set) var chatGPT: ChatGPTCredentials?
     private(set) var sidecarState: SidecarProcess.State = .stopped
     private(set) var webStatus: WebAgentStatus?
+    private(set) var recentWebTasks: [WebTaskSummary] = []
     private(set) var integrationStatuses: [IntegrationID: IntegrationStatus] = [:]
     private(set) var voices: [TTSVoice] = []
     private(set) var ttsEngines: [(id: String, name: String, availability: FridaySpeech.EngineAvailability)] = []
@@ -487,11 +488,36 @@ final class AppModel {
 
     func refreshWebStatus() async {
         webStatus = await composition.web.agentStatus()
+        recentWebTasks = await composition.web.recentTasks(limit: 15)
     }
 
-    /// Runs the `web.connect` tool directly (`managed`: Friday's own Chrome profile; `existing`: attach to the running
-    /// Chrome). The Browser tab shows the outcome through the refreshed agent status; the chat keeps the full result.
-    func connectChrome(mode: String = "managed") {
+    /// Keeps (or stops keeping) the cookies and site data of Friday's own browser between tasks.
+    func setKeepsBrowsingData(_ keep: Bool) {
+        Task {
+            do { try await composition.web.setKeepsBrowsingData(keep) } catch { notice = error.localizedDescription }
+            await refreshWebStatus()
+        }
+    }
+
+    /// Forgets every cookie and sign-in the browser agent kept, after a confirmation.
+    func clearBrowsingData() {
+        let alert = NSAlert()
+        alert.messageText = t("Clear the browser agent's cookies and sign-ins?", "¿Borrar las cookies y sesiones del agente de navegación?")
+        alert.informativeText = t("Sites will treat Friday as a new visitor. Your own browser is not affected. This cannot be undone.",
+                                  "Los sitios verán a Friday como un visitante nuevo. Tu propio navegador no se ve afectado. No se puede deshacer.")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: t("Clear", "Borrar"))
+        alert.addButton(withTitle: t("Cancel", "Cancelar"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            do { try await composition.web.clearBrowsingData() } catch { notice = error.localizedDescription }
+            await refreshWebStatus()
+        }
+    }
+
+    /// Runs the `web.connect` tool directly (`obscura`: Friday's own browser; `managed`: Friday's own Chrome profile;
+    /// `existing`: attach to the running Chrome). The Browser tab shows the outcome through the refreshed agent status.
+    func connectChrome(mode: String = "obscura") {
         Task {
             let response = await execute("web.connect", arguments: ["mode": .string(mode)])
             await refreshWebStatus()

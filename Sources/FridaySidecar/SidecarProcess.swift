@@ -26,17 +26,21 @@ public struct SidecarLaunchConfiguration: Sendable {
     public var launch: Launch
     public var dataDirectory: URL
     public var downloadsDirectory: URL
+    /// The Obscura binary the sidecar runs as its browser (bundled in Release, `Vendor/Obscura` in development). Without
+    /// one the sidecar downloads the pinned build into its data directory the first time a web task needs it.
+    public var browserEngine: URL?
     public var readyTimeout: Duration
     /// Delays before each automatic restart after an unexpected exit; the count bounds the attempts. The counter
     /// resets once an instance has stayed up for `healthyAfter`.
     public var restartDelays: [Duration]
     public var healthyAfter: Duration
 
-    public init(launch: Launch, dataDirectory: URL, downloadsDirectory: URL, readyTimeout: Duration = .seconds(120),
+    public init(launch: Launch, dataDirectory: URL, downloadsDirectory: URL, browserEngine: URL? = nil, readyTimeout: Duration = .seconds(120),
                 restartDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(30)], healthyAfter: Duration = .seconds(120)) {
         self.launch = launch
         self.dataDirectory = dataDirectory
         self.downloadsDirectory = downloadsDirectory
+        self.browserEngine = browserEngine
         self.readyTimeout = readyTimeout
         self.restartDelays = restartDelays
         self.healthyAfter = healthyAfter
@@ -60,6 +64,17 @@ public struct SidecarLaunchConfiguration: Sendable {
             if FileManager.default.isExecutableFile(atPath: python.path) { return .development(sidecarDirectory: directory) }
         }
         return nil
+    }
+}
+
+extension SidecarLaunchConfiguration {
+    /// The browser engine: the copy signed into the app bundle first, then the development checkout's pinned download.
+    public static func locateBrowserEngine(bundle: Bundle = .main, repositoryRoot: URL? = nil) -> URL? {
+        var candidates = [bundle.bundleURL.appendingPathComponent("Contents/Helpers/obscura")]
+        if let repositoryRoot { candidates.append(repositoryRoot.appendingPathComponent("Vendor/Obscura/obscura")) }
+        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Vendor/Obscura/obscura"))
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
 }
 
@@ -174,6 +189,7 @@ public actor SidecarProcess {
         environment["JARVIS_DOWNLOADS_DIR"] = configuration.downloadsDirectory.path
         environment["FRIDAY_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         environment["JARVIS_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
+        if let engine = configuration.browserEngine { environment["FRIDAY_OBSCURA_BIN"] = engine.path }
         environment["PYTHONUNBUFFERED"] = "1"
         environment["PYTHONIOENCODING"] = "utf-8"
         switch configuration.launch {
