@@ -57,6 +57,12 @@ final class VoiceLessonModel {
 }
 
 extension AppModel {
+    /// Whether the engine in use learns from a short calibration (the neural engine) rather than the full lesson whose
+    /// recordings are also replayed over noise (sherpa-onnx). Nil when it cannot learn a voice.
+    var voiceLessonIsCalibration: Bool? {
+        composition.voiceTrainer(engineID: wakeSettings.engineID).map { $0.lessonStyle == .compact }
+    }
+
     /// A fresh lesson for the window (the one there, if any, is let go of). Nil when the engine cannot learn.
     func prepareVoiceLesson() {
         voiceLesson?.close()

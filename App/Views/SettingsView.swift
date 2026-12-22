@@ -109,9 +109,15 @@ struct GeneralSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(model.t("About four minutes: the name plainly, with different intonations, your variants and a short reading. Friday then also tests every recording over people talking, music and fan noise, so it keeps working with the TV or music on.",
-                             "Unos cuatro minutos: el nombre tal cual, con distintas entonaciones, tus variantes y una lectura corta. Después Friday prueba cada grabación con gente hablando, música y ruido de fondo, para que siga funcionando con la tele o música puesta."))
-                    .font(.caption).foregroundStyle(.secondary)
+                if model.voiceLessonIsCalibration == true {
+                    Text(model.t("About three minutes: the name plainly, in different ways (quietly, quickly, asking), from further away, with “hey”/“oye”, followed by a request, and a short reading that starts with words that sound like it. What Friday learns is kept only if it hears more of your held-out recordings than the base model, without waking on your reading or on a bank of look-alike words.",
+                                 "Unos tres minutos: el nombre tal cual, de varias maneras (bajito, rápido, preguntando), desde más lejos, con «oye»/«hey», seguido de una petición, y una lectura corta que empieza con palabras que se le parecen. Lo aprendido solo se queda si oye más de tus grabaciones de prueba que el modelo base, sin activarse con tu lectura ni con un banco de palabras parecidas."))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(model.t("About four minutes: the name plainly, with different intonations, your variants and a short reading. Friday then also tests every recording over people talking, music and fan noise, so it keeps working with the TV or music on.",
+                                 "Unos cuatro minutos: el nombre tal cual, con distintas entonaciones, tus variantes y una lectura corta. Después Friday prueba cada grabación con gente hablando, música y ruido de fondo, para que siga funcionando con la tele o música puesta."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .task { model.refreshVoiceProfile() }
             Section(model.t("Local control channel", "Canal de control local")) {
