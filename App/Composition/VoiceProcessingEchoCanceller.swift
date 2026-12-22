@@ -7,8 +7,8 @@ import os
 /// Echo cancellation with macOS voice processing, for the length of a conversation (see `EchoCanceller`).
 ///
 /// Measured on a MacBook Pro's speakers (docs/AUDIO_PIPELINE.md): Friday's reply reaches the raw microphone at about
-/// −44 dBFS and the voice-processed one at the room's floor (−55 dBFS), and the wake word no longer fires on Friday
-/// saying "Jarvis". Two constraints shape this class: voice processing silences any other capture of the same
+/// −44 dBFS and the voice-processed one at the room's floor (−55 dBFS); Friday saying "Jarvis" woke the detector 2 times
+/// in 6 instead of 5 (the rest is the reply-text rule in `Assistant.runSpeakingAndWatching`). Two constraints shape this class: voice processing silences any other capture of the same
 /// microphone (so it replaces the plain capture instead of running next to it), and it cancels only what this process
 /// plays through the same engine (so Friday's voice is routed through it; music from other apps is not removed).
 final class VoiceProcessingEchoCanceller: EchoCanceller, @unchecked Sendable {
