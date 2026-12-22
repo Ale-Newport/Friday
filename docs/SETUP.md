@@ -27,7 +27,8 @@ identity (`security find-identity -v -p codesigning`) for a stable identity; you
 3. Open **Settings** (menu bar ▸ Settings… or ⌘,):
    * **Intelligence ▸ Continue with ChatGPT** — see below.
    * **Voice** — choose the English and Spanish voices (Kokoro voices appear when the models are installed) and test them.
-   * **Browser** — start the sidecar and connect Chrome (Friday's own profile; sign in to sites there once).
+   * **Browser** — shows the Obscura engine (version, verified, memory) and a connectivity test. Nothing to install:
+     the engine starts in the background on the first web task and opens no window. Chrome is only an explicit option.
 4. The first command that touches an Apple app triggers that app's permission prompt (Automation, Reminders, Calendar,
    Contacts). Computer control asks for **Accessibility**; “what is on my screen?” asks for **Screen Recording**.
 
@@ -79,7 +80,7 @@ swift test                                   # package tests (the XCTest suites 
 swift test --filter RecognitionBenchmark     # speech-recognition benchmark (synthesised voices)
 swift test --filter LocalModelTests          # live planner/provider checks against an Ollama server, skipped when none runs
 cd Sidecar && uv run pytest tests --ignore=tests/integration -q
-cd Sidecar && uv run pytest tests/integration # real Chrome windows
+cd Sidecar && uv run pytest tests/integration # the real Obscura process and the agent on local pages (FRIDAY_TEST_BROWSER=chrome: the old engine)
 Friday.app/Contents/MacOS/Friday --synthetic-audio   # no microphone needed
 Scripts/voice-e2e.sh                         # wake word → recognition → planner → reply, from synthesised audio
 Scripts/acceptance.sh > results.md           # typed acceptance scenarios as a Markdown table

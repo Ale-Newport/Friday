@@ -8,29 +8,44 @@ Each item names the technical cause. "Platform" means Apple exposes no supported
   real Spanish speech and 0 per hour of English (docs/WAKE_WORD_BENCHMARK.md; sherpa-onnx at the old maximum
   sensitivity: 6.5/h and 2.5/h). The remaining triggers are words like *hallarlo*, *llevarlos*, *gallardo*, acoustically
   the "Yarvis" pronunciation Friday is built to accept; their scores are as high as a real "Jarvis", so neither the
-  slider nor the speech check of uncertain detections removes them. Turning "Only when the detector is unsure" off
-  transcribes every activation (≈ 0.15–0.3 s more) and drops those that contain no form of the name.
+  slider nor the speech check of uncertain detections removes them. The second-stage verifier (22 Dec) halves the
+  activations on look-alike words and sentences (437 → 193 at the default; «ya ves» 25 → 4, «ya había» 22 → 10), but it
+  lets those three Spanish-speech events through: 5 → 4 events in 15 h of real streams is no measurable change, and
+  the < 1 per 24 h goal is not demonstrated (it would need ≈ 72 h of negative audio). Turning "Only when the detector is
+  unsure" off transcribes every activation (≈ 0.15–0.3 s more) and drops those that contain no form of the name.
+* **The verifier costs a little recall** (≈ 1 point on unseen voices, 4 on an unseen synthesiser family), so its threshold
+  is low and a calibrated voice profile bypasses it. On the 8 activations of the owner's voice kept on this Mac it would
+  have rejected none, but that is too few clips to measure the owner's recall; the live test in Settings does.
+* **Speaker check (optional, off by default)**: "Only my voice wakes Friday" refuses any "Jarvis" that does not match
+  the calibrated profile. It is measured only on the calibration's own held-out recordings (shown in Settings), not
+  across days, colds or microphones; leave it off if Friday starts missing you.
 * **Measured on synthetic speakers.** No recordings of real people saying "Jarvis" the Spanish way exist publicly; the
   engine was chosen on 1 600 synthetic voices and 13 h of real (non-wake-word) speech. The calibration measures it on
   your voice (held-out recordings, before and after).
 * **Babble** — someone else talking over your "Jarvis" — is the hardest condition (≈ 63 % heard).
 * **Changing the wake word** needs a keyword spelling the model's phoneme set can express; "Jarvis" ships with four
   spellings. Other words work by editing the keyword file (Settings ▸ General explains); accuracy is not guaranteed.
+* **No speech-to-speech model**: PersonaPlex/Moshi run slower than real time on this Mac, do not speak Spanish and have
+  no tool calling (docs/PERSONAPLEX_EVALUATION.md); Friday's own pipeline provides the full-duplex behaviour.
 * **Language identification is per utterance, not per word**: Apple's `SpeechTranscriber` is one locale per
   transcriber. Friday runs an English and a Spanish transcriber on the same audio and keeps the better hypothesis, so
   code-switched sentences come back mostly right from the dominant language's lane, but a single foreign word may be
   spelt phonetically. Whisper (optional, via the sidecar, `mlx-whisper`) is better at mixed sentences and worse at latency.
 * **Interrupting with "Jarvis"** works while Friday works or speaks (a second detector at a stricter setting); "para",
-  "cállate", "stop" work without the name. Not tested live with AirPods or external speakers on this Mac.
+  "cállate", "stop" work without the name. A reply that itself contains the name cannot interrupt itself.
 * **Raising the Mac's volume** for Friday (off unless enabled) raises every app's audio for the length of the reply:
   macOS has no per-app volume above the system's. Music and Spotify are lowered at the same time; a video in a browser is
   not. AirPlay and virtual outputs are never changed; a hardware mute is respected unless allowed.
-* **Barge-in** uses the microphone while Friday speaks through the speakers. There is no acoustic echo cancellation
-  (voice-processing I/O changes the capture format the wake-word engine was calibrated on), so the detector measures
-  the playback level through the microphone during the first 0.8 s of each reply and only counts sustained sound at
-  least 8 dB above it as the user speaking; a conversation-mode capture whose words are mostly Friday's own last
-  reply is discarded as an echo. Loud speakers next to the microphone can still trigger it; turn the feature off in
-  Settings ▸ Voice if your setup misfires.
+* **Echo cancellation and double talk.** During a conversation on the Mac's speakers, macOS voice processing removes
+  Friday's own voice from the microphone (≈ 11 dB on average, silence most of the time; docs/AUDIO_PIPELINE.md).
+  It cancels only what Friday plays: music or a video from another app is not removed (music is lowered instead).
+  While Friday's reply plays, the canceller also suppresses much of *your* voice on laptop speakers (double talk):
+  a "Jarvis" said over the reply was not heard in the measurement, so interrupting relies on speech detection in the
+  echo-cancelled residue and on "para"/"espera", not on the name. With headphones there is no echo and none of this
+  applies. When voice processing cannot start, the older rule (speech 7–11 dB above the playback level) is used.
+* **Not tested live this round**: AirPods and other Bluetooth headsets, external microphones and speakers, the
+  spoken conversation battery (`Scripts/conversation-battery.sh`), and the time from your voice to the reply pausing
+  on real hardware — the session ran with the sound muted.
 * **Kokoro's Spanish voices say "Jarvis" with a Spanish J**, which the English keyword model does not detect; this only
   matters for synthesised test audio (`Scripts/voice-e2e.sh` prefixes an English "Jarvis,"), a person's "Jarvis" with
   a Spanish accent is covered by the "b for v" pronunciation and the voice lesson.
@@ -83,8 +98,14 @@ Each item names the technical cause. "Platform" means Apple exposes no supported
 
 ## Browser agent
 
-* One task at a time (one Chrome connection). File uploads, drag and drop, cross-origin iframes and closed shadow DOM
-  are not supported by the in-page runtime. CAPTCHAs and sign-ins are handed to you. Purchases always ask.
+* The engine is Obscura 0.2.9 (headless, Apache-2.0). Its gaps, each with Friday's workaround, are listed in
+  docs/OBSCURA_COMPATIBILITY.md: JavaScript dialogs never reach CDP (a shim records them), pages cannot be frozen
+  (idle tabs are parked), memory is not returned after heavy pages (the engine restarts above 1.5 GB), same-origin
+  iframes cannot reach their parent (not fixable client-side), heavy JavaScript sites are slow (Iberia 14–16 s).
+  Pages it cannot handle are handed to your default browser with a note, never to a hidden Chrome. Chrome can still be
+  chosen in Settings ▸ Browser.
+* One task at a time. File uploads, drag and drop, cross-origin iframes and closed shadow DOM are not supported by the
+  in-page runtime. CAPTCHAs and sign-ins are handed to you. Purchases always ask.
 * The agent plans with the same model Friday uses; with a small local model it is slow (tens of seconds per plan).
 
 ## Background tasks

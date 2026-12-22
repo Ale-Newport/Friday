@@ -5,7 +5,7 @@ DERIVED = build/DerivedData
 .PHONY: help bootstrap project test test-sidecar app run release install package-sidecar bench measure clean
 
 help:
-	@echo "make bootstrap       fetch the speech library + models (checksum-verified), set up the Python sidecar, generate Friday.xcodeproj"
+	@echo "make bootstrap       fetch the speech library + models and the Obscura browser (checksum-verified), set up the Python sidecar, generate Friday.xcodeproj"
 	@echo "make test            Swift package tests (no microphone, key or network needed)"
 	@echo "make test-sidecar    Python sidecar unit tests"
 	@echo "make app             build Friday.app (Debug; also builds and embeds Friday Condition Agent.app and fridayctl)"
@@ -20,6 +20,7 @@ bootstrap:
 	Scripts/fetch-sherpa.sh
 	Scripts/fetch-speech-models.sh
 	Scripts/fetch-neural-wakeword.sh
+	Scripts/fetch-obscura.sh
 	cd Sidecar && uv sync
 	$(MAKE) project
 

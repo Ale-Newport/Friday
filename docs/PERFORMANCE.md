@@ -94,6 +94,25 @@ Hence the per-model tool budget (20 for local servers, 64 for hosted models) and
 explicit 16k context (`OllamaClient`). Through the native API the same 7B model answers the question in 1.8 s and
 emits a correct `reminders__create` tool call in 0.65 s (`LocalModelTests`).
 
+### December 2026: the conversational targets, before and after
+
+Targets from the December brief, with the best measurement available for each. "Live" means the running app on
+real hardware. Nothing here was measured live in December: the user asked for no sound while they were away, so the
+live figures are from 30 November (docs/VOICE_LATENCY.md) and every December change is measured in isolation.
+
+| Target | Before (Nov) | Now | Status |
+|---|---|---|---|
+| Wake word detected < 200 ms after the word | sherpa-onnx 490 ms median live; neural engine 29 ms median, 188 ms p95, 220 ms max live (33 runs); lab 42 / 290 / 455 / 746 ms (median / p95 / p99 / max) | unchanged: the verifier runs on the same step and adds no delay (median 37 → 37 ms on the clean test set) | **met** live at median and p95; the lab's p95 (hard clips: far, babble) is above |
+| Extra verification < 100 ms | speech check of uncertain detections 125 ms median (optional) | second-stage verifier **≈ 0.3 ms** per check (Swift release, one thread: 1.68 ms for a verified step vs 1.37 ms for a plain one, 338 checks) | **met** |
+| Activation feedback < 100 ms after detection | activation → listening 1 ms live | unchanged | met for the app's own step; the chime's output latency was not measured |
+| Interruption < 150 ms from confirmed speech | barge-in after 0.35–0.7 s of speech 7–11 dB above the playback | with echo cancellation, 0.18 / 0.25 / 0.4 s of speech confirms; the pause itself is one `AVAudioPlayerNode.pause` | met by construction once speech is confirmed; the time from the voice's start to silence was **not measured live** |
+| First audio < 500 ms (simple conversation, warm) | 1 088 ms median for fast-path commands, end of request → first sample (of which ≈ 790 ms waiting for the end of the turn) | end of turn after 0.3 s when the words are complete, 0.4 s when Smart Turn hears a finished voice (54 ms per call, p95 80 ms) instead of 0.7–0.8 s | expected ≈ 0.4–0.5 s faster for complete requests, **not measured live**; < 500 ms is unlikely while recognition finalisation (≈ 150 ms) and synthesis (≈ 300 ms streamed) remain |
+| First response to a simple local command < 1 s | 1 088 ms median (0.86–1.0 s with cached phrases) | as above | met at the median for cached phrases before; should now be met more often; not re-measured |
+| Routing < 50 ms | keyword rules and fast path: ≤ 2 ms; Laya over HTTP 75–80 ms | unchanged | met for rules and the fast path; **not met** when Laya routes (75–80 ms) |
+| Speech-to-speech faster than real time | — | Moshi (MLX, 4-bit) RTF 1.04–1.64 here; PersonaPlex's own card: 112 ms per 80 ms frame on Apple Silicon | **not met** by any speech-to-speech model on this Mac; Friday keeps its cascaded pipeline (docs/PERSONAPLEX_EVALUATION.md) |
+| Idle CPU < 0.5 % | wake-word engine 0.09 % (Speech project); app 2.4 % measured while compiling | the neural engine's gate keeps the networks idle in a quiet room (0 steps in 20 s of room noise, `NeuralEngineTests`); the verifier runs only on candidates (31 times in 15 h of real speech); Obscura stops after 5 idle minutes (0 MB) | not re-measured on a quiet machine this round |
+| Browser at rest | Chrome: 581–584 MB, its own processes | Obscura: 23–25 MB idle, 0 % CPU, starts in ≈ 0.1 s | **better** (docs/OBSCURA_COMPATIBILITY.md) |
+
 ## Intelligence
 
 | Stage | Measurement | How |
@@ -119,7 +138,7 @@ The app's memory can be reduced by not pre-loading Kokoro (Settings ▸ Voice �
 ## Targets set from these measurements
 
 * Simple local commands: ≤ 2.5 s from end of speech to first spoken word (met on the fast path).
-* Routing: ≤ 100 ms (met: 0–80 ms).
+* Routing: ≤ 100 ms (met: 0–80 ms). The December brief asks for < 50 ms: met by the rules and fast path, not by Laya.
 * Idle: ≤ 0.5 % CPU in a quiet room (to be confirmed on a quiet machine; the detector's own figure is 0.09 %).
 * Model-driven commands: time to first token depends on the provider; Friday streams tokens to the panel and
   starts speaking only when the answer is complete (speaking partial answers that may be revised was judged worse

@@ -12,13 +12,19 @@ grant. **Unsupported**: a platform limit, reported honestly by the tool.
 | Capability | State | Evidence |
 |---|---|---|
 | Wake word "Jarvis", local, low power | **Verified live** | 12-item bilingual corpus (`Scripts/voice-e2e.sh`): detection, capture from 0.6 s before the detector's keyword end, transcription, action, spoken reply; 553 wake-word tests |
+| Second-stage verifier for the neural wake word (runs only on candidate detections) | **Verified (benchmark + unit)** | look-alike activations 437 → 193 at the default sensitivity, ≈ 1 point of recall; ≈ 0.3 ms per check; Swift/Python parity `SecondStageTests` — docs/WAKE_WORD_BENCHMARK.md |
+| Train «Jarvis» with your voice (Settings ▸ General): six recorded steps (the name; different ways incl. quietly; from further away; «oye/hey Jarvis»; the name + a request; a reading that opens with look-alikes), then automatic calibration, the profile vs. the base model, the live test; optional speaker check; report missed / wrong activations; delete all training data | Verified (unit + build): `CalibrationVerdictTests`, `ProfileFileTests`, `VoiceLessonTests` | not run with a person this round (needs the microphone) |
+| Live wake-word test (Settings ▸ General ▸ Test the wake word…): tries with decoys, false activations while reading | Verified (build); runner unit-tested (`AccuracyTestRunner`) | not run this round (needs the microphone) |
 | Optional wake-word verification (second recognition pass) | Verified (unit) | `WakeWordVerificationLatencyTests`: 12/12 correct on Kokoro clips, median 125 ms; off by default (Settings ▸ Voice) |
 | Configurable wake word | Partial | Settings field; needs a keyword the model can express (docs/KNOWN_LIMITATIONS.md) |
 | Command in the same breath ("Jarvis what time is it") | **Verified live** | corpus: "What time is it?" heard whole (was "is it?" before the capture margin) |
 | Spanish / English / mixed recognition, on device, with dynamic vocabulary (app names, playlists, contacts) | **Verified live** | WER 0.05 benchmark; corpus; `ContextualStringsTests`; vocabulary of 166 names loaded at launch |
 | End of utterance (Silero / energy) | Verified | `SileroVoiceActivityDetectorTests`, `EnergyVADTests`, one cached detector per listener |
 | Follow-ups without the wake word (conversation mode), end phrases, re-prompt on unintelligible speech | Verified (unit, `VoiceLoopTests`) + live (sessions end promptly after replies) | |
-| Interruptions ("stop", "cancel", "espera") and barge-in while speaking | Verified (unit): `bargeInStopsTheSpeechAndHearsTheInterruption`; playback-calibrated floor, echo guard | no acoustic echo cancellation (docs/KNOWN_LIMITATIONS.md) |
+| Interruptions ("stop", "cancel", "espera") and barge-in while speaking | Verified (unit): `bargeInStopsTheSpeechAndHearsTheInterruption`, `FullDuplexTests` | echo-cancelled during conversations on speakers (macOS voice processing, measured in docs/AUDIO_PIPELINE.md); not tested live with AirPods |
+| Full duplex: pause/resume over a reply, "espera"/"sigue", corrections that rerun the running task, "olvídalo" for one task, status questions, two requests in one breath | Verified (unit): `ConversationTasksTests`, `FullDuplexTests` | spoken battery (`Scripts/conversation-battery.sh`, 12 conversations) written, **not run** (needs sound) — docs/REALTIME_CONVERSATION.md |
+| Adaptive end of turn (Smart Turn v3.2 + Spanish/English word cues) | Verified (unit + timing): `TurnTakingTests`, `SmartTurnTests`; 54 ms median per call | 0.3 s for a finished request, up to 2.4 s after "para el…" |
+| Swappable conversation provider (speech-to-speech models behind the planner) | Verified (unit, fake provider) | no real speech-to-speech provider qualifies on this Mac (docs/PERSONAPLEX_EVALUATION.md) |
 | Spoken replies in the reply's language (Kokoro, Apple fallback) | **Verified live** | mixed replies pick the voice per sentence language (`SpokenLanguage`) |
 | Keyboard shortcut, menu bar, chat input, click-to-talk — also with the wake word off | Verified (unit: `ManualActivationTests`) + build | `WakeWordRuntime.activateManually()` |
 
@@ -58,7 +64,7 @@ grant. **Unsupported**: a platform limit, reported honestly by the tool.
 
 | Capability | State | Evidence |
 |---|---|---|
-| Browser agent (`web.task`, status, connect, cancel, focus) through the sidecar, with Chrome reconnect/resume, uploads, drag and drop, bilingual approvals, CAPTCHA/sign-in handed to the user | **Verified live** (search, open page, extract a table into a card, tabs, compare, fill a form) | docs/TEST_RESULTS.md 21–28; Google's CAPTCHA correctly stopped the agent |
+| Browser agent (`web.task`, status, connect, cancel, focus) through the sidecar on **Obscura** (headless, managed by Friday, no Chrome needed), bilingual approvals, CAPTCHA/sign-in and unsupported pages handed to the user's default browser | **Verified** (30 local fixture tests + 23 public pages, two runs) | docs/OBSCURA_COMPATIBILITY.md; Chrome remains selectable in Settings ▸ Browser, never a silent fallback |
 | Computer control: windows, displays, focus, arrange, UI tree, click, type, keys, menus, selected text | **Verified live** (AX capture, window list, menu bar) | 67 `FridayComputerTests`; mutating actions unit-tested only |
 | Screen understanding: screenshot + OCR + AX description (AX-only without Screen Recording) | **Verified live** | `LiveScreenTests` |
 | Dark mode / lock screen | Implemented, honest verification | not exercised live |
@@ -70,8 +76,7 @@ grant. **Unsupported**: a platform limit, reported honestly by the tool.
 
 ## Not built
 
-* Voice lesson UI ("teach Friday your voice") — the engine supports it (`VoiceTuner`, `friday-bench kws-tune`); the window was not ported.
 * Automatic offer to save repeated workflows as routines — routines are saved on request only.
 * Image input to the model for screen questions — text (AX + OCR) only.
-* Whisper recognition through the sidecar is implemented server-side (`/api/stt/*`) but not registered as a recogniser in the app.
+* Whisper as the main recogniser: faster-whisper in the sidecar is used as a second opinion on uncertain utterances, not as a selectable primary recogniser.
 * Spotify, WhatsApp, Slack, Notion, Home Assistant … — not implemented and not claimed.

@@ -27,6 +27,9 @@ Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). 
   `Vendor/Speech/piper-es_ES-miro-high/README.md` has the terms. Friday is non-commercial; anyone redistributing it
   commercially must drop this voice (Kokoro and Apple voices remain).
 * **Silero VAD** (MIT) — `Vendor/Speech/silero_vad.onnx`.
+* **Smart Turn v3.2** (BSD-2-Clause, Daily / pipecat-ai; huggingface.co/pipecat-ai/smart-turn-v3 at a fixed commit,
+  pinned in `Vendor/Speech/speech.lock`) — the end-of-turn model, `Vendor/Speech/smart-turn-v3.2/`, run unmodified by
+  `Sources/SmartTurnBackend` (its encoder derives from OpenAI Whisper-tiny, MIT).
 * **Laya** (Convai Innovations, Apache-2.0) and **laya-mlx** (Apache-2.0) — used by the sidecar; checkpoint
   `aac6fef/laya-typed-decisions-mlx` downloaded on demand.
 * **jev-ultrafast**, **laya-ultrafast**, **browser-harness** (MIT, Browser Use) — the observed-action browser

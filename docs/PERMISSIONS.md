@@ -17,8 +17,10 @@ allow. Revoke any of them in System Settings ▸ Privacy & Security.
 
 Not needed: Input Monitoring (the global shortcut uses `RegisterEventHotKey`), Full Disk Access (files are limited to
 the folders you approve in Settings ▸ Integrations ▸ Files and Finder), Location Services (weather takes a city name,
-or the default location in Settings ▸ Integrations ▸ Weather), any Chrome extension (the sidecar uses the DevTools
-Protocol with its own profile, or attaches to your Chrome only after you allow remote debugging in Chrome).
+or the default location in Settings ▸ Integrations ▸ Weather), Google Chrome or any browser extension (the browser
+agent runs on Obscura, a headless engine the sidecar starts on the loopback interface; Chrome is used only if you choose
+it in Settings ▸ Browser, and then only through its DevTools Protocol, with Friday's own profile or after you allow
+remote debugging in your Chrome).
 
 Tools that need setup rather than a permission are configured in Settings ▸ Integrations: approved folders, approved
 Shortcuts and the Focus Shortcut (`workflows.*`), the SearXNG endpoint (`research.search`), the default weather

@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A bilingual (Spanish / English) voice assistant for macOS that actually does things — say “Jarvis”, ask, and
-  Friday controls your Mac, its apps and Chrome, then answers out loud.</b>
+  Friday controls your Mac, its apps and the web, then answers out loud — and keeps listening while it talks.</b>
 </p>
 
 <p align="center">
@@ -35,8 +35,8 @@ The GIF above is a real recording of Friday's chat window: each line was sent to
 came from it. The same commands work by voice.
 
 ```
-"Jarvis."  →  "¿Sí?"  →  "Abre Chrome, busca el vuelo directo más barato de Londres a Barcelona el viernes
-                           y guarda la mejor opción en una nota."
+"Jarvis, busca el vuelo directo más barato de Londres a Barcelona el viernes y guárdalo en una nota."
+       "Estoy comparando los vuelos…"   "Espera, mejor desde Heathrow."   "De acuerdo, lo cambio."
 ```
 
 ## Why Friday?
@@ -55,13 +55,14 @@ came from it. The same commands work by voice.
 
 | | |
 |---|---|
-| 🎙️ **Voice** | Local “Jarvis” / “Hey Jarvis” wake word trained for Spanish and English pronunciations (95 % of held-out voices, ≈ 40 ms after the word; [benchmark](docs/WAKE_WORD_BENCHMARK.md)) · “Jarvis, para” interrupts · on-device recognition (Apple `SpeechAnalyzer`) with your app, playlist and contact names · follow-ups without the wake word · barge-in · “para” / “stop” ends everything silently |
+| 🎙️ **Voice** | Local “Jarvis” / “Hey Jarvis” / “Oye Jarvis” wake word trained for Spanish and English pronunciations (95 % of held-out voices, ≈ 40 ms after the word), with a second-stage check that halves look-alike false activations («ya ves», «Javi», “Charles”…; [benchmark](docs/WAKE_WORD_BENCHMARK.md)) · on-device recognition (Apple `SpeechAnalyzer`) with your app, playlist and contact names · follow-ups without the wake word · “para” / “stop” ends everything silently |
+| 💬 **Conversation** | Full duplex: Friday hears you while it speaks (echo-cancelled), pauses on “espera”, resumes on “sigue”, reruns a task when you correct it (“no, mejor desde Heathrow”), cancels only the task you mean (“olvida lo de los hoteles”), tells you how a task is going, and runs two requests at once · end-of-turn model, so a pause after “para el…” is not the end ([how](docs/REALTIME_CONVERSATION.md)) |
 | 🗣️ **Spoken replies** | Natural neural voices that start talking while the answer is still being written; offline Piper (Spanish), Kokoro and Apple voices as fallbacks |
 | 🧠 **Understanding** | Deterministic fast path for everyday commands (milliseconds, no model), Laya intent routing, and an LLM planner with tool discovery and clarifying questions |
 | 🖥️ **Your Mac** | Apps, windows, Accessibility-based computer control, “what's on my screen?”, files, system controls |
-| 🌐 **The web** | An autonomous Chrome agent (DevTools Protocol) that browses, compares, fills forms and downloads — with approval prompts |
+| 🌐 **The web** | An autonomous browser agent on **Obscura**, a headless engine that runs in the background (no Chrome needed, no window): browses, compares, fills forms and downloads — with approval prompts ([migration](docs/OBSCURA_MIGRATION.md), [compatibility](docs/OBSCURA_COMPATIBILITY.md)) |
 | 🗂️ **Memory** | Preferences, facts and routines in a local SQLite store (“remember that…”, “every morning…”) |
-| 🎯 **Train “Jarvis”** | A two-minute calibration that learns how *you* say the wake word, kept only if it measurably helps ([how](docs/VOICE_PERSONALIZATION.md)) |
+| 🎯 **Train “Jarvis”** | A short lesson in Settings that learns how *you* say the wake word (quietly, from further away, with a request after it), kept only if it measurably helps; a live test with decoys; an optional speaker check; “it didn't hear me” to teach it a miss ([how](docs/VOICE_PERSONALIZATION.md)) |
 | ⌨️ **Scriptable** | `fridayctl` sends any command, plays a recording into the voice pipeline, or synthesises speech for tests |
 
 See the **[capability matrix](docs/CAPABILITY_MATRIX.md)** for what is verified live, what is unit-tested and what
@@ -82,10 +83,10 @@ provenance.
 ## Build from source
 
 **Requirements:** macOS 26 or newer on Apple Silicon · Xcode 26.6 or newer (developed on Xcode 27; CI builds with 26.6) ·
-[Homebrew](https://brew.sh). Google Chrome is optional (browser agent).
+[Homebrew](https://brew.sh). Google Chrome is not needed (the browser agent uses Obscura, fetched and verified by the setup).
 
-One command clones, fetches the pinned and checksum-verified speech models, sets up the Python sidecar, builds and
-launches Friday:
+One command clones, fetches the pinned and checksum-verified speech models and the Obscura browser engine, sets up the
+Python sidecar, builds and launches Friday:
 
 ```bash
 brew install xcodegen uv && git clone https://github.com/Ale-Newport/Friday.git && cd Friday && make bootstrap run
@@ -95,8 +96,8 @@ Then allow the **Microphone**, say **“Jarvis”** and ask something — *“wh
 *“what's 18% of 2,450?”*. To use a model for open questions and multi-step tasks, open
 **Settings ▸ Intelligence ▸ Continue with ChatGPT**, or just run [Ollama](https://ollama.com) — Friday finds it.
 
-The first `make bootstrap` downloads about 1 GB (≈ 150 MB of speech library and models, the rest the sidecar's Python
-packages); the browser agent's Laya model (≈ 810 MB) is fetched on first use. Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)** ·
+The first `make bootstrap` downloads about 1 GB (≈ 150 MB of speech library and models, the Obscura release archive,
+the rest the sidecar's Python packages); the browser agent's Laya model (≈ 810 MB) is fetched on first use. Full walkthrough: **[docs/SETUP.md](docs/SETUP.md)** ·
 permissions explained: **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)**.
 
 ### Try it without talking
@@ -115,16 +116,18 @@ $CTL --tools | head                                        # the typed tools Fri
 
 ```mermaid
 flowchart LR
-    Mic[🎙️ Microphone] --> WW[Wake word<br/>neural “Jarvis”, local]
+    Mic[🎙️ Microphone<br/>echo-cancelled in conversation] --> WW[Wake word<br/>keyword spotter + verifier, local]
     WW --> STT[Speech recognition<br/>Apple SpeechAnalyzer, ES + EN]
+    STT --> Turn[Turn-taking<br/>Smart Turn + word cues]
+    Turn --> Conv[Conversation<br/>corrections · cancel one task · status]
+    Conv --> Norm[Normaliser]
     Chat[⌨️ Chat / fridayctl] --> Norm
-    STT --> Norm[Normaliser]
     Norm --> Fast{Fast path?}
     Fast -- yes --> Engine
     Fast -- no --> Planner[Planner<br/>Laya routing + LLM tools]
     Planner --> Engine[Action Engine<br/>validate · permission · approve · verify]
     Engine --> Tools[136 Mac tools]
-    Engine --> Browser[Chrome agent<br/>Python sidecar, loopback + token]
+    Engine --> Browser[Browser agent<br/>Python sidecar + Obscura, loopback + token]
     Engine --> Memory[(Memory<br/>SQLite)]
     Engine --> TTS[🔊 Spoken reply<br/>neural · Piper · Kokoro · Apple]
     Planner -.-> Providers[ChatGPT · OpenAI · Ollama / LM Studio · Apple on-device]
@@ -132,7 +135,7 @@ flowchart LR
 
 Friday is a SwiftUI menu-bar app over a Swift package (`FridayKit`, 20+ modules with enforced import boundaries)
 plus a Python sidecar for the browser agent. It merges three earlier projects — **Speech** (wake word), **Apple-
-Integrations** (the action engine) and **Jarvis** (the Chrome agent). Details: **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+Integrations** (the action engine) and **Jarvis** (the browser agent, now on Obscura). Details: **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```
 App/        SwiftUI app: menu bar, assistant panel, chat, settings, diagnostics (composition root in App/Composition)
@@ -168,5 +171,5 @@ and questions are welcome in [Discussions](https://github.com/Ale-Newport/Friday
 ## License
 
 Friday's own code is released under the **[MIT License](LICENSE)**. Reused work keeps its license and attribution:
-sherpa-onnx, ONNX Runtime, openWakeWord (front end), Kokoro, Silero, Laya / laya-mlx, jev-ultrafast / laya-ultrafast / browser-harness,
+sherpa-onnx, ONNX Runtime, openWakeWord (front end), Kokoro, Silero, Smart Turn, Obscura, Laya / laya-mlx, jev-ultrafast / laya-ultrafast / browser-harness,
 atticus-mac and Plip — see **[NOTICE.md](NOTICE.md)** and [NOTICE-ATTICUS.md](NOTICE-ATTICUS.md).
