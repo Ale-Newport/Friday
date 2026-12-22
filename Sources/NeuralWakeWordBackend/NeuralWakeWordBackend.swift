@@ -9,6 +9,7 @@ import WakeWordKit
 /// * `neural-jarvis/melspectrogram.onnx`, `neural-jarvis/embedding_model.onnx` — openWakeWord's front end (Apache-2.0,
 ///   fetched by Scripts/fetch-neural-wakeword.sh, pinned SHA-256);
 /// * `neural-jarvis/jarvis.onnx` — the classifier trained by Tools/WakeWordLab (Models/WakeWord in the repository);
+/// * `neural-jarvis/verifier.onnx` — optional, named by the card: the second stage, which re-checks each detection;
 /// * `neural-jarvis/personal.json` — optional, in the user's models folder: the person's own voice (``PersonalVerifier``),
 ///   written by the calibration (Settings ▸ Voice ▸ Calibrate "Jarvis").
 public enum NeuralWakeWordBackend {
@@ -40,6 +41,8 @@ public enum NeuralWakeWordBackend {
         public var personalURL: URL?
         var personalParameters: NeuralVoiceTrainer.Parameters = .default
         public var patience = 1
+        /// The second stage, when the card names one and its file is present.
+        public var secondStage: NeuralWakeWordEngine.SecondStage?
     }
 
     public static func locate(in environment: EngineEnvironment) -> Located? {
@@ -61,15 +64,25 @@ public enum NeuralWakeWordBackend {
         let personal = personalURL.flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(PersonalVerifier.self, from: $0) }
         // An ensemble: the card names the other classifiers (files next to jarvis.onnx); each must be present.
         var extra: [URL] = []
+        var verifier: URL?
+        var secondStage: NeuralWakeWordEngine.SecondStage?
         if let url = resources.locate(FileName.tuning), let data = try? Data(contentsOf: url),
            let card = try? JSONDecoder().decode(ModelCard.self, from: data) {
             for name in card.ensemble ?? [] where name != "jarvis.onnx" {
                 guard let other = resources.locate("\(FileName.directoryName)/\(name)") else { return nil }
                 extra.append(other)
             }
+            // A missing verifier is not an error: the engine then runs its first stage alone, as before.
+            if let stage = card.verifier, stage.frames > 0, (0...1).contains(stage.threshold),
+               let file = resources.locate("\(FileName.directoryName)/\(stage.file)") {
+                verifier = file
+                secondStage = .init(frames: stage.frames, threshold: stage.threshold)
+            }
         }
-        return Located(files: .init(runtime: runtime, melspectrogram: mel, embedding: embedding, classifier: classifier, extraClassifiers: extra),
-                       tuning: tuning, personal: personal, personalURL: personalURL, personalParameters: parameters, patience: patience)
+        return Located(files: .init(runtime: runtime, melspectrogram: mel, embedding: embedding, classifier: classifier, extraClassifiers: extra,
+                                    verifier: verifier),
+                       tuning: tuning, personal: personal, personalURL: personalURL, personalParameters: parameters, patience: patience,
+                       secondStage: secondStage)
     }
 
     /// What Tools/WakeWordLab writes next to a model it exports: the operating points chosen on its validation sets,
@@ -80,6 +93,8 @@ public enum NeuralWakeWordBackend {
         var patience: Int?
         var personalization: NeuralVoiceTrainer.Parameters?
         var ensemble: [String]?
+        struct Verifier: Decodable { var file: String; var frames: Int; var threshold: Float }
+        var verifier: Verifier?
     }
 
     /// The look-alike bank shipped with the model (empty when it is missing: the trainer then relies on the person's talk).
@@ -125,7 +140,7 @@ public enum NeuralWakeWordBackend {
                 }
                 return NeuralWakeWordEngine(configuration: .init(
                     files: located.files, sensitivity: environment.sensitivity, tuning: located.tuning, patience: located.patience,
-                    personal: located.personal
+                    personal: located.personal, secondStage: environment.secondStage ? located.secondStage : nil
                 ))
             }
         )

@@ -49,17 +49,22 @@ public struct EngineEnvironment: Sendable {
     public var sensitivity: Float
     public var credentials: any CredentialReading
     public var resources: EngineResourceLocator
+    /// Engines with a second check of each detection (a verifier) use it; false runs the first stage alone
+    /// (benchmarks, diagnostics).
+    public var secondStage: Bool
 
     public init(
         keywords: [WakeKeyword] = [.jarvis],
         sensitivity: Float = 0.5,
         credentials: any CredentialReading = InMemoryCredentialStore(),
-        resources: EngineResourceLocator = EngineResourceLocator()
+        resources: EngineResourceLocator = EngineResourceLocator(),
+        secondStage: Bool = true
     ) {
         self.keywords = keywords
         self.sensitivity = sensitivity
         self.credentials = credentials
         self.resources = resources
+        self.secondStage = secondStage
     }
 }
 

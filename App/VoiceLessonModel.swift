@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 import WakeWordCore
@@ -95,6 +96,38 @@ extension AppModel {
     func removeVoiceProfile() {
         guard let trainer = composition.voiceTrainer(engineID: wakeSettings.engineID) else { return }
         _ = try? trainer.removeProfile()
+        refreshVoiceProfile()
+        let runtime = composition.wakeRuntime
+        Task { _ = await runtime.reloadEngine() }
+    }
+
+    /// "Delete my training data": the voice profile, every profile set aside before it and the kept activations, for
+    /// good, after a confirmation.
+    func deleteVoiceTrainingData() {
+        let alert = NSAlert()
+        alert.messageText = t("Delete your voice training data?", "¿Borrar tus datos de entrenamiento de voz?")
+        alert.informativeText = t("Your voice profile, the earlier profiles kept aside and the kept activations are deleted from this Mac. This cannot be undone; Friday goes back to the base model.",
+                                  "Se borran de este Mac tu perfil de voz, los perfiles anteriores apartados y las activaciones guardadas. No se puede deshacer; Friday vuelve al modelo base.")
+        alert.addButton(withTitle: t("Delete", "Borrar"))
+        alert.addButton(withTitle: t("Cancel", "Cancelar"))
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let removed = (try? composition.voiceTrainer(engineID: wakeSettings.engineID)?.deleteAllProfiles?()) ?? 0
+        let store = composition.activationSamples
+        let runtime = composition.wakeRuntime
+        Task {
+            await store.removeAll()
+            refreshActivationSamples()
+            _ = await runtime.reloadEngine()
+        }
+        refreshVoiceProfile()
+        activationLearning = t("Deleted \(removed) profile file(s) and the kept activations.", "Borrados \(removed) archivo(s) de perfil y las activaciones guardadas.")
+    }
+
+    /// The optional speaker check: only the voice of the installed profile wakes Friday.
+    func setSpeakerCheck(_ on: Bool) {
+        guard let trainer = composition.voiceTrainer(engineID: wakeSettings.engineID), let set = trainer.setSpeakerCheck else { return }
+        do { try set(on) } catch { notice = error.localizedDescription }
         refreshVoiceProfile()
         let runtime = composition.wakeRuntime
         Task { _ = await runtime.reloadEngine() }

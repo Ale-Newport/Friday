@@ -6,11 +6,12 @@ import os
 ///
 /// * Only the ~2.3 s around an activation are kept — never continuous audio, never anything between activations.
 /// * Each clip is labelled: `confirmed` (a command followed), `falseActivation` (the user said it was not for Friday:
-///   "no era para ti", "that wasn't for you", or the wake-word check rejected it), or `unconfirmed`.
+///   "no era para ti", "that wasn't for you", or the wake-word check rejected it), `missed` (the user said "Jarvis" and
+///   nothing happened, and asked Friday to keep the last few seconds: menu bar ▸ "It didn't hear me"), or `unconfirmed`.
 /// * Bounded: the oldest clips go first beyond ``limit``. Everything can be listed and deleted from Settings.
 /// * 16 kHz, 16-bit WAV files in Application Support/Friday/Voice/Activations, readable only by the user.
 public actor ActivationSamples {
-    public enum Label: String, Codable, Sendable { case unconfirmed, confirmed, falseActivation }
+    public enum Label: String, Codable, Sendable { case unconfirmed, confirmed, falseActivation, missed }
 
     public struct Entry: Codable, Sendable, Identifiable, Equatable {
         public var id: String
@@ -110,7 +111,8 @@ public actor ActivationSamples {
     /// must not wake Friday.
     public func trainingMaterial() -> (wakeWords: [[Float]], notWakeWords: [[Float]]) {
         load()
-        let confirmed = index.filter { $0.label == .confirmed }.compactMap { samples(of: $0.id) }
+        // A missed activation is the person's word the detector did not hear: the most useful recording there is.
+        let confirmed = index.filter { $0.label == .confirmed || $0.label == .missed }.compactMap { samples(of: $0.id) }
         let rejected = index.filter { $0.label == .falseActivation }.compactMap { samples(of: $0.id) }
         return (confirmed, rejected)
     }

@@ -49,6 +49,8 @@ enum NeuralVoiceTrainer {
         /// Embeddings of every step (96 each), oldest first, and the score of every step.
         var embeddings: [[Float]]
         var scores: [Float]
+        /// The second stage's score at every step it was asked about (nil elsewhere, and always without a second stage).
+        var verdicts: [Float?] = []
     }
 
     static func trainer(profileDirectory: URL) -> VoiceTrainer {
@@ -63,7 +65,8 @@ enum NeuralVoiceTrainer {
                 var parameters = located.personalParameters
                 parameters.patience = located.patience
                 return try await learn(recordings: recordings, files: located.files, threshold: threshold, parameters: parameters,
-                                       hardNegatives: hardNegatives, progress: progress)
+                                       hardNegatives: hardNegatives, secondStage: environment.secondStage ? located.secondStage : nil,
+                                       progress: progress)
             },
             install: { report in
                 guard report.isImprovement, !report.payload.isEmpty else { throw VoiceTrainingError.failed("There is nothing worth keeping from that calibration.") }
@@ -72,20 +75,23 @@ enum NeuralVoiceTrainer {
             revert: { change in try ProfileFile.revert(file, restoring: change.keptPrevious) },
             currentProfile: { ProfileFile.describe(file) },
             removeProfile: { try ProfileFile.setAside(file).map { VoiceProfileChange(keptPrevious: $0) } },
-            lessonStyle: .compact
+            lessonStyle: .compact,
+            setSpeakerCheck: { on in try ProfileFile.setSpeakerCheck(on, in: file) },
+            deleteAllProfiles: { try ProfileFile.deleteAll(file) }
         )
     }
 
     static func learn(
         recordings: VoiceRecordings, files: NeuralWakeWordEngine.Files, threshold: Float, parameters: Parameters,
-        hardNegatives: [[Float]], progress: @escaping @Sendable (VoiceTrainingProgress) -> Void
+        hardNegatives: [[Float]], secondStage: NeuralWakeWordEngine.SecondStage? = nil,
+        progress: @escaping @Sendable (VoiceTrainingProgress) -> Void
     ) async throws -> VoiceTrainingReport {
         let utterances = recordings.utterances.map(\.samples).filter { $0.count >= VoiceRecordings.sampleRate / 4 }
         guard utterances.count >= parameters.minimumUtterances else {
             return VoiceTrainingReport(verdict: .notEnoughSpeech(reason: "Only \(utterances.count) recordings could be used; at least \(parameters.minimumUtterances) are needed."))
         }
         progress(VoiceTrainingProgress(message: "Listening to your recordings…", fraction: 0.05))
-        let analyser = try Analyser(files: files)
+        let analyser = try Analyser(files: files, secondStage: secondStage)
         var analyses: [Analysis] = []
         for (index, samples) in utterances.enumerated() {
             try Task.checkCancellation()
@@ -98,13 +104,15 @@ enum NeuralVoiceTrainer {
             talk.append(try analyser.analyse(samples))
         }
         progress(VoiceTrainingProgress(message: "Checking what it learned…", fraction: 0.7))
-        let outcome = evaluate(analyses: analyses, talk: talk, hardNegatives: hardNegatives, threshold: threshold, parameters: parameters)
+        let outcome = evaluate(analyses: analyses, talk: talk, hardNegatives: hardNegatives, threshold: threshold, parameters: parameters,
+                               secondStage: secondStage)
         progress(VoiceTrainingProgress(message: "Done", fraction: 1))
         return outcome
     }
 
     /// The decision, separated from the networks so it can be tested with made-up embeddings.
-    static func evaluate(analyses: [Analysis], talk: [Analysis], hardNegatives: [[Float]], threshold: Float, parameters: Parameters) -> VoiceTrainingReport {
+    static func evaluate(analyses: [Analysis], talk: [Analysis], hardNegatives: [[Float]], threshold: Float, parameters: Parameters,
+                         secondStage: NeuralWakeWordEngine.SecondStage? = nil) -> VoiceTrainingReport {
         let length = parameters.length
         let templates = analyses.compactMap { template(from: $0, length: length) }
         guard templates.count >= parameters.minimumUtterances else {
@@ -125,17 +133,21 @@ enum NeuralVoiceTrainer {
 
         // Held-out check: k folds, templates from the other folds only.
         let folds = min(5, analyses.count)
-        var heardBefore = 0, heardAfter = 0
+        var heardBefore = 0, heardAfter = 0, heardOwnerOnly = 0
         for (index, analysis) in analyses.enumerated() {
             let fold = index % folds
             let training = analyses.enumerated().filter { $0.offset % folds != fold }.compactMap { template(from: $0.element, length: length) }
             let verifier = PersonalVerifier(templates: training, length: length, similarityThreshold: similarityThreshold, weight: parameters.weight, scoreFloor: parameters.scoreFloor)
-            if heard(analysis, by: nil, threshold: threshold, patience: parameters.patience) { heardBefore += 1 }
-            if heard(analysis, by: verifier, threshold: threshold, patience: parameters.patience) { heardAfter += 1 }
+            if heard(analysis, by: nil, threshold: threshold, patience: parameters.patience, secondStage: secondStage) { heardBefore += 1 }
+            if heard(analysis, by: verifier, threshold: threshold, patience: parameters.patience, secondStage: secondStage) { heardAfter += 1 }
+            // The optional speaker check: would the person's own held-out word still pass when only their voice may wake it?
+            var ownerOnly = verifier
+            ownerOnly.ownerOnly = true
+            if heard(analysis, by: ownerOnly, threshold: threshold, patience: parameters.patience, secondStage: secondStage) { heardOwnerOnly += 1 }
         }
         // False alarms: the person's own talk with every template in force.
         let full = PersonalVerifier(templates: templates, length: length, similarityThreshold: similarityThreshold, weight: parameters.weight, scoreFloor: parameters.scoreFloor)
-        let falseAlarms = talk.filter { heard($0, by: full, threshold: threshold, patience: parameters.patience) }.count
+        let falseAlarms = talk.filter { heard($0, by: full, threshold: threshold, patience: parameters.patience, secondStage: secondStage) }.count
         let lookalikeAlarms = hardNegatives.filter { full.similarity($0) >= similarityThreshold }.count
 
         var notes = [
@@ -155,7 +167,10 @@ enum NeuralVoiceTrainer {
                 ? "The general model already hears every recording; nothing to add."
                 : "Your recordings did not make it hear more; nothing was changed.")
         }
-        let payload = (try? JSONEncoder().encode(full)) ?? Data()
+        var kept = full
+        kept.measured = .init(heardByBase: heardBefore, heardWithProfile: heardAfter, recordings: analyses.count,
+                              falseAlarms: falseAlarms + lookalikeAlarms, date: Date(), heardWithSpeakerCheck: heardOwnerOnly)
+        let payload = (try? JSONEncoder().encode(kept)) ?? Data()
         return VoiceTrainingReport(
             verdict: verdict, heldBack: analyses.count, heardBefore: heardBefore, heardAfter: heardAfter, total: analyses.count,
             totalHeardBefore: heardBefore, totalHeardAfter: heardAfter, silenceChecks: talkSteps, falseAlarms: falseAlarms + lookalikeAlarms,
@@ -173,18 +188,29 @@ enum NeuralVoiceTrainer {
     }
 
     /// Whether the engine would detect the word in this recording: `patience` consecutive steps whose (effective) score
-    /// reaches the threshold, as the engine itself decides.
-    static func heard(_ analysis: Analysis, by verifier: PersonalVerifier?, threshold: Float, patience: Int = 1) -> Bool {
+    /// reaches the threshold, and — with a second stage — a verdict the verifier does not veto (the person's own word,
+    /// matched by the profile, is not second-guessed), as the engine itself decides.
+    static func heard(_ analysis: Analysis, by verifier: PersonalVerifier?, threshold: Float, patience: Int = 1,
+                      secondStage: NeuralWakeWordEngine.SecondStage? = nil) -> Bool {
         let needed = (verifier?.length ?? 0) + 1
         guard analysis.embeddings.count >= needed else { return false }
         var run = 0
         for end in needed...analysis.embeddings.count {
             var score = analysis.scores[end - 1]
-            if let verifier, score < threshold, score >= verifier.scoreFloor {
-                score = verifier.combine(score: score, similarity: verifier.similarity(window(analysis, endingAt: end, length: needed)))
+            var ownWord = false
+            // As the engine: the profile's combined score (which, with the speaker check, also rejects other voices).
+            // Below both the floor and the threshold nothing it does can make the step count.
+            if let verifier, score >= min(verifier.scoreFloor, threshold) {
+                let similarity = verifier.similarity(window(analysis, endingAt: end, length: needed))
+                ownWord = verifier.weight > 0 && similarity > verifier.similarityThreshold
+                score = verifier.combine(score: score, similarity: similarity)
             }
             run = score >= threshold ? run + 1 : 0
-            if run >= max(1, patience) { return true }
+            guard run >= max(1, patience) else { continue }
+            if let secondStage, !ownWord, end - 1 < analysis.verdicts.count, let verdict = analysis.verdicts[end - 1], verdict < secondStage.threshold {
+                continue   // vetoed; the next step is checked again
+            }
+            return true
         }
         return false
     }
@@ -193,8 +219,10 @@ enum NeuralVoiceTrainer {
     final class Analyser {
         let features: StreamingFeatures
         let classifiers: [OnnxSession]
+        let verifier: OnnxSession?
+        let secondStage: NeuralWakeWordEngine.SecondStage?
 
-        init(files: NeuralWakeWordEngine.Files) throws {
+        init(files: NeuralWakeWordEngine.Files, secondStage: NeuralWakeWordEngine.SecondStage? = nil) throws {
             do {
                 _ = try OnnxRuntime.load(from: files.runtime)
                 let mel = try OnnxSession(model: files.melspectrogram)
@@ -202,7 +230,14 @@ enum NeuralVoiceTrainer {
                 var sessions: [OnnxSession] = []
                 for url in files.classifiers { sessions.append(try OnnxSession(model: url)) }
                 classifiers = sessions
-                features = StreamingFeatures(mel: mel, embedding: embedding, windowLength: 16)
+                if let secondStage, let url = files.verifier {
+                    verifier = try OnnxSession(model: url)
+                    self.secondStage = secondStage
+                } else {
+                    verifier = nil
+                    self.secondStage = nil
+                }
+                features = StreamingFeatures(mel: mel, embedding: embedding, windowLength: 16, melFramesKept: self.secondStage?.frames ?? 0)
             } catch {
                 throw VoiceTrainingError.unavailable(error.errorDescription ?? "The neural wake-word models could not be loaded.")
             }
@@ -223,6 +258,7 @@ enum NeuralVoiceTrainer {
             audio = Array(audio.prefix(audio.count / StreamingFeatures.step * StreamingFeatures.step))
             var embeddings: [[Float]] = []
             var scores: [Float] = []
+            var verdicts: [Float?] = []
             var output = [Float](repeating: 0, count: 4)
             for start in stride(from: 0, to: audio.count, by: StreamingFeatures.step) {
                 stream.append(Array(audio[start..<(start + StreamingFeatures.step)]))
@@ -241,12 +277,24 @@ enum NeuralVoiceTrainer {
                     score /= Float(max(1, classifiers.count))
                     embeddings.append(Array(window.suffix(StreamingFeatures.embeddingSize)))
                     scores.append(score)
+                    // The verifier only matters where the first stage could accept: ask it there (≈1 ms each).
+                    var verdict: Float?
+                    if let verifier, let stage = secondStage, score >= 0.05, let tail = stream.melTail(frames: stage.frames) {
+                        let input = Array(tail)
+                        verdict = try input.withUnsafeBufferPointer { (input) throws(WakeWordError) -> Float in
+                            try output.withUnsafeMutableBufferPointer { (out) throws(WakeWordError) -> Float in
+                                _ = try verifier.run(input, shape: [1, Int64(stage.frames), Int64(StreamingFeatures.melBands)], into: out)
+                                return out[0]
+                            }
+                        }
+                    }
+                    verdicts.append(verdict)
                 } catch {
                     throw VoiceTrainingError.failed(error.errorDescription ?? "The recording could not be analysed.")
                 }
             }
             let best = scores.indices.max { scores[$0] < scores[$1] } ?? 0
-            return Analysis(maxScore: scores.max() ?? 0, bestStep: best, embeddings: embeddings, scores: scores)
+            return Analysis(maxScore: scores.max() ?? 0, bestStep: best, embeddings: embeddings, scores: scores, verdicts: verdicts)
         }
     }
 }
@@ -284,6 +332,32 @@ enum ProfileFile {
     static func describe(_ file: URL) -> VoiceProfile? {
         guard let data = try? Data(contentsOf: file), let verifier = try? JSONDecoder().decode(PersonalVerifier.self, from: data) else { return nil }
         let date = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate]) as? Date
-        return VoiceProfile(summary: "Your voice: \(verifier.templates.count) recordings of the name" + (verifier.ownerOnly ? " (only your voice wakes Friday)" : ""), learnedAt: date)
+        var summary = "Your voice: \(verifier.templates.count) recordings of the name" + (verifier.ownerOnly ? " (only your voice wakes Friday)" : "")
+        if let measured = verifier.measured {
+            summary += ". Measured when it was made: \(measured.heardWithProfile) of \(measured.recordings) held-out recordings heard (base model: \(measured.heardByBase)), \(measured.falseAlarms) false alarms in your reading"
+            if let owner = measured.heardWithSpeakerCheck { summary += "; with the speaker check on: \(owner) of \(measured.recordings)" }
+        }
+        return VoiceProfile(summary: summary, learnedAt: date, speakerCheck: verifier.ownerOnly)
+    }
+
+    /// Removes the profile and the ones set aside next to it (`personal.previous*.json`); returns how many went.
+    static func deleteAll(_ file: URL) throws -> Int {
+        let folder = file.deletingLastPathComponent()
+        let base = file.deletingPathExtension().lastPathComponent
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        var removed = 0
+        for name in names where name == file.lastPathComponent || (name.hasPrefix("\(base).previous") && name.hasSuffix(".json")) {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            removed += 1
+        }
+        return removed
+    }
+
+    /// Turns the speaker check on or off in the installed profile (rewritten atomically; the rest is unchanged).
+    static func setSpeakerCheck(_ on: Bool, in file: URL) throws {
+        let data = try Data(contentsOf: file)
+        var verifier = try JSONDecoder().decode(PersonalVerifier.self, from: data)
+        verifier.ownerOnly = on
+        try JSONEncoder().encode(verifier).write(to: file, options: .atomic)
     }
 }

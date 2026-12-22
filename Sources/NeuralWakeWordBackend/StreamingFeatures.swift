@@ -23,6 +23,8 @@ struct StreamingFeatures {
     let mel: OnnxSession
     let embedding: OnnxSession
     let windowLength: Int
+    /// Mel frames kept beyond what the embeddings need: the second stage reads the last ones (``melTail(frames:)``).
+    let melFramesKept: Int
 
     /// The most recent audio, in the 16-bit scale the mel model expects, oldest first.
     private var raw: [Float]
@@ -39,10 +41,11 @@ struct StreamingFeatures {
     private var embeddingInput: [Float]
     private var embeddingOutput: [Float]
 
-    init(mel: OnnxSession, embedding: OnnxSession, windowLength: Int = 16) {
+    init(mel: OnnxSession, embedding: OnnxSession, windowLength: Int = 16, melFramesKept: Int = 0) {
         self.mel = mel
         self.embedding = embedding
         self.windowLength = windowLength
+        self.melFramesKept = melFramesKept
         rawCapacity = (Self.stepsToPrime(windowLength: windowLength) + 4) * Self.step
         raw = [Float](repeating: 0, count: rawCapacity)
         melInput = [Float](repeating: 0, count: Self.step + Self.melContext)
@@ -139,6 +142,14 @@ struct StreamingFeatures {
         return embeddings
     }
 
+    /// The last `frames` mel frames, oldest first (`frames × 32` values): they end exactly where the newest embedding's
+    /// frames end, i.e. with the classifier's window. Nil until that many exist (at most ``melFramesKept``).
+    func melTail(frames: Int) -> ArraySlice<Float>? {
+        let count = frames * Self.melBands
+        guard isPrimed, frames > 0, melFrames.count >= count else { return nil }
+        return melFrames[(melFrames.count - count)...]
+    }
+
     private mutating func appendEmbedding(endingAtFrame end: Int) throws(WakeWordError) {
         let first = (end - Self.melWindow) * Self.melBands
         guard first >= 0 else { throw .internalFailure("not enough mel frames for an embedding") }
@@ -155,7 +166,7 @@ struct StreamingFeatures {
     }
 
     private mutating func trimMel() {
-        let keep = (Self.melWindow + Self.melFramesPerStep) * Self.melBands
+        let keep = (max(Self.melWindow, melFramesKept) + Self.melFramesPerStep) * Self.melBands
         if melFrames.count > keep { melFrames.removeFirst(melFrames.count - keep) }
     }
 }

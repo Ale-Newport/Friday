@@ -19,6 +19,21 @@ public struct PersonalVerifier: Sendable, Equatable, Codable {
     public var scoreFloor: Float
     /// Owner-only mode: the person's word is *required* (other voices are not accepted). Off by default.
     public var ownerOnly: Bool
+    /// What the calibration measured when this profile was made, to compare it with the base model later (absent in
+    /// profiles written before December 2026).
+    public var measured: Measured?
+
+    public struct Measured: Sendable, Equatable, Codable {
+        /// Held-out recordings of the name heard by the base model alone, and with this profile.
+        public var heardByBase: Int
+        public var heardWithProfile: Int
+        public var recordings: Int
+        /// Detections in the person's ordinary reading and look-alike words, with this profile (0 for a kept profile).
+        public var falseAlarms: Int
+        public var date: Date
+        /// Held-out recordings still heard with the speaker check on (only the person's voice wakes Friday).
+        public var heardWithSpeakerCheck: Int?
+    }
 
     public init(templates: [[Float]], length: Int, similarityThreshold: Float, weight: Float, scoreFloor: Float, ownerOnly: Bool = false) {
         self.templates = templates
@@ -55,7 +70,9 @@ public struct PersonalVerifier: Sendable, Equatable, Codable {
 
     /// The score the threshold is compared with.
     public func combine(score: Float, similarity: Float) -> Float {
-        if ownerOnly { return similarity >= similarityThreshold ? score : min(score, 0) }
+        // Owner-only refuses any voice but the person's; the person's own word is still promoted as usual (otherwise
+        // turning the check on would lose exactly the recordings the profile was made to hear).
+        if ownerOnly, similarity < similarityThreshold { return min(score, 0) }
         guard weight > 0, score >= scoreFloor, similarity > similarityThreshold else { return score }
         let excess = min(1, (similarity - similarityThreshold) / max(1e-3, 1 - similarityThreshold))
         return min(1, score + weight * excess)

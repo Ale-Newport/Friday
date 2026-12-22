@@ -41,7 +41,7 @@ final class AppModel {
     var voiceLessonUnavailable: String?
     var voiceProfile: VoiceProfile?
     /// The activations kept to improve recognition (when allowed), and what learning from them last said.
-    var activationSampleCounts: (confirmed: Int, falseActivations: Int, other: Int) = (0, 0, 0)
+    var activationSampleCounts: (confirmed: Int, falseActivations: Int, missed: Int, other: Int) = (0, 0, 0, 0)
     var activationLearning: String?
 
     // Settings
@@ -63,6 +63,8 @@ final class AppModel {
     private(set) var voices: [TTSVoice] = []
     private(set) var ttsEngines: [(id: String, name: String, availability: FridaySpeech.EngineAvailability)] = []
     private(set) var recognizers: [(id: String, name: String, availability: FridaySpeech.EngineAvailability)] = []
+    /// Conversation engines the assistant can run voice sessions with (Friday's own pipeline first).
+    private(set) var conversationProviders: [(id: String, name: String)] = [(CascadedConversationProvider.identifier, "Friday (local pipeline)")]
     /// Local model servers found by the last probe (Settings ▸ Intelligence shows them); nil before the first probe.
     private(set) var localServers: [LocalModelDiscovery.Server]?
     private(set) var discoveringLocalServers = false
@@ -93,6 +95,61 @@ final class AppModel {
     static var systemLanguage: Language { AppComposition.systemLanguage }
     var language: Language { engineSettings.languagePreference.fixedLanguage ?? Self.systemLanguage }
     func t(_ english: String, _ spanish: String) -> String { language == .es ? spanish : english }
+    var prefersSpanish: Bool { language == .es }
+
+    /// The wake-word detectors this build can offer (developer-only ones hidden).
+    var wakeEngines: [(id: String, name: String)] {
+        composition.wakeRegistry.selectable(developerMode: wakeSettings.developerMode).map { engine in
+            let ready = engine.preflight(composition.wakeEnvironment(sensitivity: wakeSettings.sensitivity)).isReady
+            return (engine.id, engine.displayName + (ready ? "" : t(" (unavailable)", " (no disponible)")))
+        }
+    }
+
+    /// The threshold of the detector's second check, when the detector in use has one in this build.
+    var wakeSecondStageThreshold: Float? {
+        composition.wakeSecondStageThreshold(engineID: wakeSettings.engineID, sensitivity: wakeSettings.sensitivity)
+    }
+
+    // MARK: Wake-word live test
+
+    /// Progress of the running wake-word test (Settings ▸ General ▸ Test the wake word).
+    private(set) var wakeTest = AccuracyProgress()
+    private(set) var wakeTestResults: [AccuracyRunResult] = []
+    @ObservationIgnored private lazy var wakeTestRunner = AccuracyTestRunner(runtime: composition.wakeRuntime)
+    @ObservationIgnored private let wakeTestStore = AccuracyResultStore(url: AccuracyResultStore.defaultURL())
+    @ObservationIgnored private var wakeTestFollower: Task<Void, Never>?
+
+    func startWakeTest(_ plan: AccuracyPlan) {
+        let runner = wakeTestRunner
+        let engine = wake.engine
+        let context = AccuracyContext(engineID: engine?.id ?? wakeSettings.engineID, engineName: engine?.displayName ?? wakeSettings.engineID,
+                                      sensitivity: wakeSettings.sensitivity, inputDevice: wake.capture?.deviceName ?? "")
+        wakeTestFollower?.cancel()
+        wakeTestFollower = Task { [weak self] in
+            await runner.start(plan, conditions: AccuracyConditions(), context: context)
+            for await progress in await runner.progressUpdates() {
+                guard let self else { return }
+                self.wakeTest = progress
+                if case .finished = progress.phase, let result = progress.result {
+                    try? self.wakeTestStore.append(result)
+                    self.refreshWakeTestResults()
+                    return
+                }
+            }
+        }
+    }
+
+    func stopWakeTest() {
+        let runner = wakeTestRunner
+        Task { await runner.stop() }
+    }
+
+    func resetWakeTest() {
+        wakeTestFollower?.cancel()
+        wakeTest = AccuracyProgress()
+    }
+
+    func refreshWakeTestResults() { wakeTestResults = wakeTestStore.load() }
 
     // MARK: Start
 
@@ -566,6 +623,7 @@ final class AppModel {
         ttsEngines = await composition.output.availableEngines()
         recognizers = await composition.listener.availableRecognizers()
         voices = await composition.output.voices(engineID: voice.ttsEngineID)
+        conversationProviders = await composition.assistant.availableConversationProviders.map { ($0.id, $0.displayName) }
     }
 
     // MARK: Learning from kept activations
@@ -575,7 +633,20 @@ final class AppModel {
         Task {
             let entries = await store.entries()
             activationSampleCounts = (entries.filter { $0.label == .confirmed }.count, entries.filter { $0.label == .falseActivation }.count,
-                                      entries.filter { $0.label == .unconfirmed }.count)
+                                      entries.filter { $0.label == .missed }.count, entries.filter { $0.label == .unconfirmed }.count)
+        }
+    }
+
+    /// Menu bar ▸ "It didn't hear me": keeps the last four seconds as a missed activation (the person's explicit request).
+    func reportMissedActivation() {
+        let assistant = composition.assistant
+        Task {
+            let kept = await assistant.keepMissedActivation()
+            notice = kept
+                ? t("Kept the last 4 seconds as a missed “Jarvis” (on this Mac only). Settings ▸ Voice ▸ Learn from them uses it.",
+                    "Guardados los últimos 4 segundos como un «Jarvis» no oído (solo en este Mac). Ajustes ▸ Voz ▸ Aprender de ellas lo usará.")
+                : t("Nothing to keep: the microphone was not listening.", "Nada que guardar: el micrófono no estaba escuchando.")
+            refreshActivationSamples()
         }
     }
 

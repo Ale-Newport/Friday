@@ -12,6 +12,11 @@ pronunciations it was built for: Spanish jota **94.8 %** (43.2 % / 47.9 %), "Yar
 word a median **42 ms** after it ends (396 ms). None of this is measured on *your* voice yet: that is what the calibration is
 for (docs/VOICE_PERSONALIZATION.md).
 
+**Second stage (22 December).** A small verifier now checks each detection before Friday wakes. At the same sensitivity it
+**cuts the activations on look-alike words and sentences from 437 to 193** («ya ves» 25 → 4, «ya había» 22 → 10, «Javi»
+11 → 3, Charles 85 → 43), at the cost of about one point of recall on unseen voices, and adds ≈ 0.3 ms per check. Its
+threshold was chosen on validation data only. See [Second stage](#second-stage-the-verifier-22-december-2026).
+
 ## What is measured, and on what
 
 There are no public recordings of people saying "Jarvis" the Spanish way, and none of the user existed when this was
@@ -130,12 +135,99 @@ activations at a cost of ≈ 160 ms worst case). The model-inference part of tha
 
 (patience 3 throughout; rates over the whole streams.)
 
+## Second stage: the verifier (22 December 2026)
+
+The first stage (the ensemble above) runs on every 80 ms step while there is sound. A second network, the *verifier*
+(`Models/WakeWord/verifier.onnx`), runs **only when the first stage would fire**. It reads the last 1.5 s of the same
+log-mel frames the first stage has already computed (no second front end), and vetoes the detection when it scores
+below its threshold. A veto changes nothing else: the next step, if the first stage still accepts it, is checked again.
+The person's own recorded "Jarvis" (a calibrated voice profile that matches) is not second-guessed. Nothing is
+transcribed; there is no speech recogniser in this path.
+
+| | |
+|---|---|
+| Network | TC-ResNet: mel bands as channels, 9-tap convolutions over time, 3 residual blocks (32→48→64→96), mean+max pooling; 252 705 parameters, 1.0 MB ONNX |
+| Training windows | 154 365 windows of 150 frames: 77 887 with the word (the first stage's training voices and their augmentations); 47 220 *hard* negatives, i.e. windows the first stage scored ≥ 0.05: look-alike words and sentences (training voices only), 2 324 extra synthetic look-alike clips (Kokoro, Piper, macOS `say`; train voices only), **real Spanish speech** from Multilingual LibriSpeech train shards 00/01/10/19 (CC BY 4.0, at most 6 h per speaker), English from LibriSpeech dev-clean, Apple Loops music and noise |
+| Validation | `pos-val-*`, `neg-val-*`, `self-val-*` and MLS shards 02/28 without any training speaker; the best epoch is the one that rejects most of the first stage's validation false candidates at 99 % of validation positives kept |
+| Threshold | chosen on **validation only**: the strictest whose validation recall stays within 0.5 points of the first stage alone at the default sensitivity → **0.02** (validation recall 93.31 % → 92.95 %). Nothing below was used to choose it. |
+| Reproduce | `uv run python -m lab.stage2 mine`, `fit --name verifier-r1`, `bench --name verifier-r1`, `uv run python -m lab.stage2_report --svg …` (Tools/WakeWordLab) |
+
+### Before and after, at the default sensitivity (first stage ≥ 0.98, patience 3)
+
+| Test set | First stage alone | Two stages |
+|---|---|---|
+| Unseen voices, all 10 conditions (15 320 clips) | 88.70 % | 87.85 % |
+| — clean / quiet / loud | 95.17 / 94.26 / 95.23 % | 94.52 / 93.21 / 94.58 % |
+| — far / whisper / fast / slow | 89.43 / 91.97 / 91.19 / 88.71 % | 88.64 / 91.06 / 90.67 / 87.66 % |
+| — noise / music / babble | 93.41 / 84.99 / 62.66 % | 92.43 / 83.68 / 62.08 % |
+| macOS voices, an unseen synthesiser family (5 124 clips) | 68.58 % | **64.62 %** |
+| **Look-alike words and sentences** (9.56 h, 6 sets) | 437 activations (45.7/h) | **193 (20.2/h)** |
+| — the original look-alike sets, clean / quiet / loud | 57 / 79 / 65 | 32 / 59 / 33 |
+| — the extra look-alike sets, clean / quiet / loud | 68 / 95 / 73 | 18 / 27 / 24 |
+| Real Spanish speech, 6.34 h | 3 | 3 |
+| Spanish speech over music ("TV"), 1.06 h | 2 | 1 |
+| Real English speech 6.03 h / music 1 h / noise 0.71 h | 0 / 0 / 0 | 0 / 0 / 0 |
+| All real streams, 15.14 h | 5 (0.33/h) | 4 (0.26/h) |
+| Friday's own replies (170 clips) | 0 | 0 |
+| Detection latency, median (clean test) | 37 ms | 37 ms |
+
+The words the owner named, counted on the look-alike sets (each clip in three levels):
+
+| Clip contains | Clips | First stage alone | Two stages |
+|---|---|---|---|
+| «ya había» | 312 | 22 | 10 |
+| «ya ves» | 126 | 25 | 4 |
+| «Javi» | 321 | 11 | 3 |
+| Harvey | 654 | 31 | 13 |
+| Charles | 591 | 85 | 43 |
+| "jar(s) of" | 474 | 91 | 26 |
+| Jarvik / Javits | 180 | 68 | 41 |
+| Chávez | 156 | 25 | 21 |
+| «llave» | 39 | 21 | 12 |
+| Javier / Xavier | 93 | 0 | 0 |
+
+**At the same recall, the second stage halves the look-alike false activations.** Raising the first stage's own
+threshold to 0.99 gives about the same recall on unseen voices (87.68 %) but 397 look-alike activations, against 193 with
+the verifier. The DET curves show the same for every slider position: the blue curve lies left of the grey one on both
+panels.
+
+![DET curves](assets/wake-word-det.svg)
+
+The same at every slider position (unseen voices / macOS voices / look-alike activations / real-stream activations in
+15.14 h):
+
+| Slider | First stage alone | Two stages |
+|---|---|---|
+| 0 (strict, 0.9995) | 82.87 % / 59.25 % / 245 / 4 | 82.19 % / 56.25 % / 125 / 3 |
+| **0.5 (default, 0.98)** | 88.70 % / 68.58 % / 437 / 5 | 87.85 % / 64.62 % / 193 / 4 |
+| 1 (sensitive, 0.8) | 91.79 % / 75.14 % / 631 / 15 | 90.84 % / 69.81 % / 274 / 7 |
+
+**What it costs.**
+* **Recall.** About one point on unseen voices, and **four points on the unseen synthesiser family**. The verifier
+  generalises less to a family of voices it has never heard than the first stage does. This is the reason its threshold
+  is low (0.02) and the reason the owner's own calibrated word bypasses it.
+* **The owner's voice.** The 8 activations of the owner's voice kept on this Mac (2.2 s each) were read in place. On
+  every step where the first stage fires, the verifier scores ≥ 0.999, and ≥ 0.95 wherever the first stage scores ≥ 0.5:
+  it would have rejected none of them. Eight clips are far too few to measure recall on the owner's voice. The first
+  stage alone, at the default threshold, fires on 5 of the 8 clips as stored; why the other 3 fired at the time is not
+  known (a different sensitivity, the voice profile, or where the clip was cut).
+* **Time.** In the Swift engine (release build, one thread, 20 min of test audio) a step on which the verifier also runs
+  takes 1.68 ms median (p95 1.76 ms, max 1.87 ms), against 1.37 ms for an ordinary step: **≈ 0.3 ms per verification**,
+  well inside the 100 ms budget. The verifier ran on 31 steps in the 15 h of real streams, even at the most sensitive
+  setting. Detection latency is unchanged.
+
+**What it does not change.** Real-speech false activations were already rare (5 events in 15 h). 5 → 4 is not a
+measurable difference. The goal of fewer than one false activation per 24 h is **not demonstrated**: the default setting
+measures 0.26 per hour of *continuous* speech, TV, music and noise. A day is mostly not continuous speech, but
+claiming < 1/24 h with zero events would need about 72 h of negative audio (three events per T hours is the 95 % upper
+bound when none is seen), and this benchmark has 15 h.
+
 ## Cost on this Mac
 
 | | sherpa-onnx | Neural ensemble |
 |---|---|---|
-| Model size | 5 MB (int8) | 2.4 MB front end + 1.7 MB classifiers |
-| Per step, while sound is present | 100 ms frame: mean 1.33 ms, p95 4.4 ms (one thread) | see docs/VOICE_TEST_RESULTS.md (Swift `nkws-batch`) |
+| Model size | 5 MB (int8) | 2.4 MB front end + 1.7 MB classifiers + 1.0 MB verifier |
+| Per step, while sound is present | 100 ms frame: mean 1.33 ms, p95 4.4 ms (one thread) | 80 ms step: median 1.37 ms, p95 1.50 ms; +0.3 ms on the rare steps the verifier checks (Swift `nkws-batch`, release, one thread) |
 | Quiet room | the activity gate keeps the network idle | the same gate rule on 80 ms steps: **0 steps** reach the networks in 20 s of room noise (`NeuralEngineTests`) |
 | Runtime | sherpa-onnx's ONNX Runtime (CPU) | the *same* ONNX Runtime library (1.28.2, already shipped), CPU, one thread, no spinning |
 
@@ -147,7 +239,9 @@ a fraction of a millisecond. ONNX Runtime on the CPU was kept, which also means 
 
 The Swift engine (`StreamingFeatures`, `NeuralWakeWordEngine`) reproduces the lab's scores step for step
 (`NeuralEngineTests.scoresMatchThePythonPipelineStepForStep`, largest difference < 0.01 on a clip with "Hey Jarvis"); the
-lab's batch features reproduce openWakeWord's own streaming code to 1.5 × 10⁻⁶.
+lab's batch features reproduce openWakeWord's own streaming code to 1.5 × 10⁻⁶. The verifier reads the same frames, ending at
+the same place, as in the lab: `SecondStageTests.verifierScoresMatchThePythonPipeline` compares its score at every step of
+the parity clip (largest difference < 0.02).
 
 ## Limits of this benchmark
 
@@ -160,3 +254,6 @@ lab's batch features reproduce openWakeWord's own streaming code to 1.5 × 10⁻
 * **The unseen synthesiser family** (macOS voices, several of them robotic Eloquence voices) is 18 points below the
   held-out neural voices: the honest estimate of how far synthetic tests generalise.
 * Porcupine could not be measured without an account.
+* **The verifier's positives are synthetic too**, and it loses 4 points on the unseen synthesiser family. Until the
+  owner's voice is measured live (Settings ▸ General ▸ Test the wake word…, 24 tries with decoys), its effect on the
+  owner's recall is known only from the 8 kept activations above.

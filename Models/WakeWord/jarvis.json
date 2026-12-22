@@ -266,5 +266,14 @@
    "clip_false_accepts": 0,
    "clips": 0
   }
+ },
+ "verifier": {
+  "file": "verifier.onnx",
+  "name": "verifier-r1",
+  "frames": 150,
+  "threshold": 0.02,
+  "params": 252705,
+  "trained": "2026-12-22 01:38",
+  "input": "the first stage's own log-mel frames (openWakeWord v0.5.1 melspectrogram, /10 + 2): 150 × 32, ending with its window"
  }
 }

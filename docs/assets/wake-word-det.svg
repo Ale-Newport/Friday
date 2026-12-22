@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400" font-family="-apple-system, Helvetica, sans-serif" font-size="12">
+<rect width="940" height="400" fill="white"/>
+<line x1="64.0" y1="20" x2="64.0" y2="338" stroke="#d8d8d8"/>
+<line x1="181.4" y1="20" x2="181.4" y2="338" stroke="#f0f0f0"/>
+<line x1="250.1" y1="20" x2="250.1" y2="338" stroke="#f0f0f0"/>
+<line x1="298.8" y1="20" x2="298.8" y2="338" stroke="#f0f0f0"/>
+<line x1="336.6" y1="20" x2="336.6" y2="338" stroke="#f0f0f0"/>
+<line x1="367.5" y1="20" x2="367.5" y2="338" stroke="#f0f0f0"/>
+<line x1="393.6" y1="20" x2="393.6" y2="338" stroke="#f0f0f0"/>
+<line x1="416.2" y1="20" x2="416.2" y2="338" stroke="#f0f0f0"/>
+<line x1="436.2" y1="20" x2="436.2" y2="338" stroke="#f0f0f0"/>
+<text x="64.0" y="354" text-anchor="middle" fill="#555">0.1</text>
+<line x1="454.0" y1="20" x2="454.0" y2="338" stroke="#d8d8d8"/>
+<text x="454.0" y="354" text-anchor="middle" fill="#555">1</text>
+<line x1="64" y1="338.0" x2="454" y2="338.0" stroke="#e5e5e5"/>
+<text x="56" y="342.0" text-anchor="end" fill="#555">0 %</text>
+<line x1="64" y1="274.4" x2="454" y2="274.4" stroke="#e5e5e5"/>
+<text x="56" y="278.4" text-anchor="end" fill="#555">4 %</text>
+<line x1="64" y1="210.8" x2="454" y2="210.8" stroke="#e5e5e5"/>
+<text x="56" y="214.8" text-anchor="end" fill="#555">8 %</text>
+<line x1="64" y1="147.2" x2="454" y2="147.2" stroke="#e5e5e5"/>
+<text x="56" y="151.2" text-anchor="end" fill="#555">12 %</text>
+<line x1="64" y1="83.6" x2="454" y2="83.6" stroke="#e5e5e5"/>
+<text x="56" y="87.6" text-anchor="end" fill="#555">16 %</text>
+<line x1="64" y1="20.0" x2="454" y2="20.0" stroke="#e5e5e5"/>
+<text x="56" y="24.0" text-anchor="end" fill="#555">20 %</text>
+<text x="259.0" y="370" text-anchor="middle" fill="#222">false activations per hour (log)</text>
+<text x="259.0" y="388" text-anchor="middle" fill="#666">15.1 h of real speech, TV, music and noise</text>
+<text transform="translate(16 179.0) rotate(-90)" text-anchor="middle" fill="#222">missed "Jarvis" (test voices)</text>
+<polyline fill="none" stroke="#8a8a8a" stroke-width="2" points="452.4,207.4 345.9,190.7 345.9,176.5 266.3,158.3 266.3,142.2 266.3,125.4 228.5,85.4 228.5,65.6"/>
+<circle cx="452.4" cy="207.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.8: 15 events, 8.21 % missed</title></circle>
+<circle cx="345.9" cy="190.7" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.9: 8 events, 9.26 % missed</title></circle>
+<circle cx="345.9" cy="176.5" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.95: 8 events, 10.16 % missed</title></circle>
+<circle cx="266.3" cy="158.3" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.98: 5 events, 11.30 % missed</title></circle>
+<circle cx="266.3" cy="142.2" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.99: 5 events, 12.32 % missed</title></circle>
+<circle cx="266.3" cy="125.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.995: 5 events, 13.37 % missed</title></circle>
+<circle cx="228.5" cy="85.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.999: 4 events, 15.89 % missed</title></circle>
+<circle cx="228.5" cy="65.6" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.9995: 4 events, 17.13 % missed</title></circle>
+<polyline fill="none" stroke="#1f6feb" stroke-width="2" points="323.3,192.3 266.3,176.2 266.3,162.5 228.5,144.9 228.5,128.8 228.5,113.3 179.8,73.4 179.8,54.8"/>
+<circle cx="323.3" cy="192.3" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.8: 7 events, 9.16 % missed</title></circle>
+<circle cx="266.3" cy="176.2" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.9: 5 events, 10.18 % missed</title></circle>
+<circle cx="266.3" cy="162.5" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.95: 5 events, 11.04 % missed</title></circle>
+<circle cx="228.5" cy="144.9" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.98: 4 events, 12.15 % missed</title></circle>
+<circle cx="228.5" cy="128.8" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.99: 4 events, 13.16 % missed</title></circle>
+<circle cx="228.5" cy="113.3" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.995: 4 events, 14.13 % missed</title></circle>
+<circle cx="179.8" cy="73.4" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.999: 3 events, 16.64 % missed</title></circle>
+<circle cx="179.8" cy="54.8" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.9995: 3 events, 17.81 % missed</title></circle>
+<line x1="534.0" y1="20" x2="534.0" y2="338" stroke="#d8d8d8"/>
+<line x1="651.4" y1="20" x2="651.4" y2="338" stroke="#f0f0f0"/>
+<line x1="720.1" y1="20" x2="720.1" y2="338" stroke="#f0f0f0"/>
+<line x1="768.8" y1="20" x2="768.8" y2="338" stroke="#f0f0f0"/>
+<line x1="806.6" y1="20" x2="806.6" y2="338" stroke="#f0f0f0"/>
+<line x1="837.5" y1="20" x2="837.5" y2="338" stroke="#f0f0f0"/>
+<line x1="863.6" y1="20" x2="863.6" y2="338" stroke="#f0f0f0"/>
+<line x1="886.2" y1="20" x2="886.2" y2="338" stroke="#f0f0f0"/>
+<line x1="906.2" y1="20" x2="906.2" y2="338" stroke="#f0f0f0"/>
+<text x="534.0" y="354" text-anchor="middle" fill="#555">10</text>
+<line x1="924.0" y1="20" x2="924.0" y2="338" stroke="#d8d8d8"/>
+<text x="924.0" y="354" text-anchor="middle" fill="#555">100</text>
+<line x1="534" y1="338.0" x2="924" y2="338.0" stroke="#e5e5e5"/>
+<text x="526" y="342.0" text-anchor="end" fill="#555">0 %</text>
+<line x1="534" y1="274.4" x2="924" y2="274.4" stroke="#e5e5e5"/>
+<text x="526" y="278.4" text-anchor="end" fill="#555">4 %</text>
+<line x1="534" y1="210.8" x2="924" y2="210.8" stroke="#e5e5e5"/>
+<text x="526" y="214.8" text-anchor="end" fill="#555">8 %</text>
+<line x1="534" y1="147.2" x2="924" y2="147.2" stroke="#e5e5e5"/>
+<text x="526" y="151.2" text-anchor="end" fill="#555">12 %</text>
+<line x1="534" y1="83.6" x2="924" y2="83.6" stroke="#e5e5e5"/>
+<text x="526" y="87.6" text-anchor="end" fill="#555">16 %</text>
+<line x1="534" y1="20.0" x2="924" y2="20.0" stroke="#e5e5e5"/>
+<text x="526" y="24.0" text-anchor="end" fill="#555">20 %</text>
+<text x="729.0" y="370" text-anchor="middle" fill="#222">false activations per hour (log)</text>
+<text x="729.0" y="388" text-anchor="middle" fill="#666">9.6 h of look-alike words and sentences</text>
+<text transform="translate(486 179.0) rotate(-90)" text-anchor="middle" fill="#222">missed "Jarvis" (test voices)</text>
+<polyline fill="none" stroke="#8a8a8a" stroke-width="2" points="853.7,207.4 831.0,190.7 813.6,176.5 791.4,158.3 775.2,142.2 758.6,125.4 710.5,85.4 693.4,65.6"/>
+<circle cx="853.7" cy="207.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.8: 631 events, 8.21 % missed</title></circle>
+<circle cx="831.0" cy="190.7" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.9: 552 events, 9.26 % missed</title></circle>
+<circle cx="813.6" cy="176.5" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.95: 498 events, 10.16 % missed</title></circle>
+<circle cx="791.4" cy="158.3" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.98: 437 events, 11.30 % missed</title></circle>
+<circle cx="775.2" cy="142.2" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.99: 397 events, 12.32 % missed</title></circle>
+<circle cx="758.6" cy="125.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.995: 360 events, 13.37 % missed</title></circle>
+<circle cx="710.5" cy="85.4" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.999: 271 events, 15.89 % missed</title></circle>
+<circle cx="693.4" cy="65.6" r="3.5" fill="#8a8a8a"><title>first stage ≥ 0.9995: 245 events, 17.13 % missed</title></circle>
+<polyline fill="none" stroke="#1f6feb" stroke-width="2" points="712.4,192.3 692.0,176.2 671.3,162.5 653.0,144.9 640.3,128.8 624.4,113.3 593.7,73.4 579.5,54.8"/>
+<circle cx="712.4" cy="192.3" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.8: 274 events, 9.16 % missed</title></circle>
+<circle cx="692.0" cy="176.2" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.9: 243 events, 10.18 % missed</title></circle>
+<circle cx="671.3" cy="162.5" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.95: 215 events, 11.04 % missed</title></circle>
+<circle cx="653.0" cy="144.9" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.98: 193 events, 12.15 % missed</title></circle>
+<circle cx="640.3" cy="128.8" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.99: 179 events, 13.16 % missed</title></circle>
+<circle cx="624.4" cy="113.3" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.995: 163 events, 14.13 % missed</title></circle>
+<circle cx="593.7" cy="73.4" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.999: 136 events, 16.64 % missed</title></circle>
+<circle cx="579.5" cy="54.8" r="3.5" fill="#1f6feb"><title>first stage ≥ 0.9995: 125 events, 17.81 % missed</title></circle>
+<rect x="546" y="280" width="222" height="44" fill="white" stroke="#ddd"/>
+<line x1="556" y1="294" x2="580" y2="294" stroke="#8a8a8a" stroke-width="2"/><text x="586" y="298">first stage alone</text>
+<line x1="556" y1="312" x2="580" y2="312" stroke="#1f6feb" stroke-width="2"/><text x="586" y="316">two stages (verifier ≥ 0.02)</text>
+</svg>

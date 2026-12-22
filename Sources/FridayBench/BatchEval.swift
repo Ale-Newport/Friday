@@ -153,12 +153,13 @@ private func jsonString(_ value: String) -> String {
 }
 
 // `friday-bench nkws-batch AUDIO.f32 INDEX.json --classifier FILE [--models DIR] [--runtime DYLIB] [--sensitivity S]
-//  [--threshold T] [--no-gate] [--scores OUT.f32] [--out FILE]` — the neural engine, exactly as the app runs it, over
+//  [--threshold T] [--patience N] [--verifier FILE --verifier-threshold T] [--no-gate] [--scores OUT.f32] [--out FILE]`
+//  — the neural engine, exactly as the app runs it (with --verifier: both stages), over
 // the same streams. With --scores, every 80 ms step's classifier score is written (0 where the gate kept it idle), for
 // the parity check against Tools/WakeWordLab.
 func nkwsBatch(_ arguments: [String]) async {
     guard arguments.count > 3 else {
-        print("usage: friday-bench nkws-batch AUDIO.f32 INDEX.json --classifier FILE [--models DIR] [--runtime DYLIB] [--sensitivity S] [--threshold T] [--no-gate] [--scores OUT.f32] [--out FILE]")
+        print("usage: friday-bench nkws-batch AUDIO.f32 INDEX.json --classifier FILE [--models DIR] [--runtime DYLIB] [--sensitivity S] [--threshold T] [--patience N] [--verifier FILE --verifier-threshold T] [--no-gate] [--scores OUT.f32] [--out FILE]")
         exit(2)
     }
     let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -167,6 +168,9 @@ func nkwsBatch(_ arguments: [String]) async {
     var classifier: URL?
     var sensitivity: Float = 0.5
     var threshold: Float?
+    var patience = 1
+    var verifier: URL?
+    var verifierThreshold: Float = 0.5
     var gate = true
     var scoresURL: URL?
     var outURL: URL?
@@ -178,6 +182,9 @@ func nkwsBatch(_ arguments: [String]) async {
         case "--classifier": classifier = iterator.next().map { URL(fileURLWithPath: $0) }
         case "--sensitivity": sensitivity = iterator.next().flatMap(Float.init) ?? sensitivity
         case "--threshold": threshold = iterator.next().flatMap(Float.init)
+        case "--patience": patience = iterator.next().flatMap(Int.init) ?? patience
+        case "--verifier": verifier = iterator.next().map { URL(fileURLWithPath: $0) }
+        case "--verifier-threshold": verifierThreshold = iterator.next().flatMap(Float.init) ?? verifierThreshold
         case "--no-gate": gate = false
         case "--scores": scoresURL = iterator.next().map { URL(fileURLWithPath: $0) }
         case "--out": outURL = iterator.next().map { URL(fileURLWithPath: $0) }
@@ -195,8 +202,9 @@ func nkwsBatch(_ arguments: [String]) async {
     if let threshold { tuning = NeuralWakeWordTuning(thresholdAtZero: threshold, thresholdAtMiddle: threshold, thresholdAtOne: threshold) }
     let engine = NeuralWakeWordEngine(configuration: .init(
         files: .init(runtime: runtime, melspectrogram: models.appendingPathComponent("melspectrogram.onnx"),
-                     embedding: models.appendingPathComponent("embedding_model.onnx"), classifier: classifier),
-        sensitivity: sensitivity, tuning: tuning, gate: gate))
+                     embedding: models.appendingPathComponent("embedding_model.onnx"), classifier: classifier, verifier: verifier),
+        sensitivity: sensitivity, tuning: tuning, patience: patience, gate: gate,
+        secondStage: verifier == nil ? nil : .init(frames: 150, threshold: verifierThreshold)))
     do { try await engine.initialize() } catch {
         print("nkws-batch: \(error.errorDescription ?? "\(error)")")
         exit(1)
@@ -213,6 +221,7 @@ func nkwsBatch(_ arguments: [String]) async {
     let step = engine.audioRequirements.frameLength
     let clock = ContinuousClock()
     var times: [Double] = []
+    var verifierTimes: [Double] = []   // the steps on which the second stage also ran
     let started = clock.now
     data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
         let all = raw.bindMemory(to: Float.self)
@@ -230,6 +239,7 @@ func nkwsBatch(_ arguments: [String]) async {
                     let elapsed = before.duration(to: clock.now)
                     times.append(Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
                     let reading = engine.lastReading
+                    if reading.verifier != nil { verifierTimes.append(times[times.count - 1]) }
                     if scoresURL != nil { scores.append(reading.gateOpen ? reading.score : 0) }
                     if hit != nil { detections.append(Double(position + step) / 16_000) }
                     position += step
@@ -244,7 +254,15 @@ func nkwsBatch(_ arguments: [String]) async {
     let wall = started.duration(to: clock.now)
     let sorted = times.sorted()
     func pct(_ p: Double) -> Double { sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] * 1000 }
-    FileHandle.standardError.write(Data(String(format: "{\"frames\":%d,\"wall_s\":%.2f,\"frame_ms_median\":%.4f,\"frame_ms_p95\":%.4f,\"frame_ms_p99\":%.4f,\"frame_ms_mean\":%.4f}\n",
+    let counts = engine.secondStageCounts
+    FileHandle.standardError.write(Data(String(format: "{\"frames\":%d,\"wall_s\":%.2f,\"frame_ms_median\":%.4f,\"frame_ms_p95\":%.4f,\"frame_ms_p99\":%.4f,\"frame_ms_max\":%.4f,\"frame_ms_mean\":%.4f,\"verified\":%d,\"vetoed\":%d}\n",
         sorted.count, Double(wall.components.seconds) + Double(wall.components.attoseconds) / 1e18, pct(0.5), pct(0.95), pct(0.99),
-        sorted.isEmpty ? 0 : sorted.reduce(0, +) / Double(sorted.count) * 1000).utf8))
+        sorted.last.map { $0 * 1000 } ?? 0, sorted.isEmpty ? 0 : sorted.reduce(0, +) / Double(sorted.count) * 1000,
+        counts.verified, counts.vetoed).utf8))
+    if !verifierTimes.isEmpty {
+        let v = verifierTimes.sorted()
+        func vp(_ p: Double) -> Double { v[min(v.count - 1, Int(Double(v.count) * p))] * 1000 }
+        FileHandle.standardError.write(Data(String(format: "{\"verified_steps\":%d,\"verified_step_ms_median\":%.3f,\"verified_step_ms_p95\":%.3f,\"verified_step_ms_max\":%.3f}\n",
+            v.count, vp(0.5), vp(0.95), v.last! * 1000).utf8))
+    }
 }

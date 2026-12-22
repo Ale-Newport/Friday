@@ -128,3 +128,92 @@ struct NeuralEngineTests {
         await #expect(throws: WakeWordError.self) { try await engine.initialize() }
     }
 }
+
+/// The second stage (the verifier over the last 1.5 s of mel frames). Needs Models/WakeWord/verifier.onnx and its fixture.
+enum RealVerifier {
+    static let model = RealNeural.root.appendingPathComponent("Models/WakeWord/verifier.onnx")
+    static let fixture = RealNeural.root.appendingPathComponent("Tests/NeuralWakeWordBackendTests/Fixtures/verifier-parity.json")
+    static var isAvailable: Bool { RealNeural.isAvailable && [model, fixture].allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+
+    struct Parity: Decodable {
+        let pcm16_base64: String
+        let first_step: Int
+        let scores: [Float]
+    }
+
+    static func parity() throws -> (samples: [Float], expected: Parity) {
+        let parity = try JSONDecoder().decode(Parity.self, from: Data(contentsOf: fixture))
+        let data = Data(base64Encoded: parity.pcm16_base64) ?? Data()
+        return (data.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Float($0) / 32_767 } }, parity)
+    }
+
+    static func engine(classifierThreshold: Float, verifierThreshold: Float, patience: Int = 1) -> NeuralWakeWordEngine {
+        var files = RealNeural.files
+        files.verifier = model
+        let t = classifierThreshold
+        return NeuralWakeWordEngine(configuration: .init(
+            files: files, tuning: NeuralWakeWordTuning(thresholdAtZero: t, thresholdAtMiddle: t, thresholdAtOne: t), patience: patience,
+            gate: false, secondStage: .init(frames: 150, threshold: verifierThreshold)))
+    }
+}
+
+@Suite(.enabled(if: RealVerifier.isAvailable, "needs Models/WakeWord/verifier.onnx and its parity fixture"))
+struct SecondStageTests {
+    func run(_ engine: NeuralWakeWordEngine, _ samples: [Float]) throws -> (verifier: [Float?], detections: [Int]) {
+        var verdicts: [Float?] = []
+        var detections: [Int] = []
+        var step = 0
+        for start in stride(from: 0, to: samples.count - 1_279, by: 1_280) {
+            let frame = AudioFrame(samples: Array(samples[start..<(start + 1_280)]), sampleRate: 16_000, sequence: UInt64(step), captureTime: HostTime(seconds: Double(start) / 16_000))
+            if try engine.processAudio(frame) != nil { detections.append(step) }
+            verdicts.append(engine.lastReading.verifier)
+            step += 1
+        }
+        return (verdicts, detections)
+    }
+
+    /// The verifier reads the same mel frames, ending at the same place, as the lab's verifier: equal scores step for step.
+    @Test func verifierScoresMatchThePythonPipeline() async throws {
+        let (samples, expected) = try RealVerifier.parity()
+        // Every step reaches the (zero) first-stage threshold and every verdict is a veto: the verifier runs on each step.
+        let engine = RealVerifier.engine(classifierThreshold: 0, verifierThreshold: 1.01)
+        try await engine.initialize()
+        defer { engine.shutdown() }
+        let (verdicts, detections) = try run(engine, samples)
+        #expect(detections.isEmpty)
+        var compared = 0
+        var worst: Float = 0
+        for (index, value) in expected.scores.enumerated() {
+            let step = expected.first_step + index
+            guard step >= 25, step < verdicts.count, let got = verdicts[step] else { continue }
+            worst = max(worst, abs(got - value))
+            compared += 1
+        }
+        #expect(compared > 20)
+        #expect(worst < 0.02, "largest verifier difference \(worst)")
+    }
+
+    @Test func aVerifierThatAcceptsEverythingChangesNothing() async throws {
+        let (samples, _) = try RealNeural.parity()
+        let plain = NeuralWakeWordEngine(configuration: .init(files: RealNeural.files, tuning: .init(thresholdAtZero: 0.5, thresholdAtMiddle: 0.5, thresholdAtOne: 0.5), gate: false))
+        let checked = RealVerifier.engine(classifierThreshold: 0.5, verifierThreshold: 0)
+        try await plain.initialize()
+        try await checked.initialize()
+        defer { plain.shutdown(); checked.shutdown() }
+        let a = try NeuralEngineTests().run(plain, samples).detections
+        let b = try run(checked, samples).detections
+        #expect(a == b && a.count == 1)
+        #expect(checked.secondStageCounts.verified == 1 && checked.secondStageCounts.vetoed == 0)
+    }
+
+    @Test func aVetoKeepsCheckingTheNextStepsAndNeverDetects() async throws {
+        let (samples, _) = try RealNeural.parity()
+        let engine = RealVerifier.engine(classifierThreshold: 0.5, verifierThreshold: 1.01)
+        try await engine.initialize()
+        defer { engine.shutdown() }
+        let (_, detections) = try run(engine, samples)
+        #expect(detections.isEmpty)
+        let counts = engine.secondStageCounts
+        #expect(counts.vetoed == counts.verified && counts.verified >= 2, "a veto leaves the next accepted steps to be checked (\(counts))")
+    }
+}

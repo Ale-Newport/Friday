@@ -7,6 +7,10 @@ import WakeWordKit
 ///
 /// Per 80 ms step: one mel run (≈0.1 ms), one embedding run (≈1 ms) and the classifier (≈0.02 ms) on one CPU thread, and
 /// nothing at all while the room is quiet (``SoundGate``). The audio around a detection is kept by the pipeline as usual.
+///
+/// Two stages: when the classifier has accepted a moment, an optional *verifier* (``SecondStage``) looks again at the
+/// last 1.5 s of the same mel frames — a finer view of the sound than the embeddings — and can veto it. It runs only at
+/// those moments (a few times an hour in a talkative room), never on ordinary steps. See Tools/WakeWordLab/lab/stage2.py.
 public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
     public struct Files: Sendable, Equatable {
         public var runtime: URL
@@ -15,16 +19,30 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         public var classifier: URL
         /// More classifiers over the same features; the score is the mean of all (an ensemble costs ~0.02 ms a step each).
         public var extraClassifiers: [URL]
+        /// The second stage's network (input `[batch, frames, 32]` mel frames, output a score), used with ``Configuration/secondStage``.
+        public var verifier: URL?
 
-        public init(runtime: URL, melspectrogram: URL, embedding: URL, classifier: URL, extraClassifiers: [URL] = []) {
+        public init(runtime: URL, melspectrogram: URL, embedding: URL, classifier: URL, extraClassifiers: [URL] = [], verifier: URL? = nil) {
             self.runtime = runtime
             self.melspectrogram = melspectrogram
             self.embedding = embedding
             self.classifier = classifier
             self.extraClassifiers = extraClassifiers
+            self.verifier = verifier
         }
 
         var classifiers: [URL] { [classifier] + extraClassifiers }
+    }
+
+    /// How the verifier decides: it reads the last `frames` mel frames and vetoes a detection scored below `threshold`.
+    public struct SecondStage: Sendable, Equatable {
+        public var frames: Int
+        public var threshold: Float
+
+        public init(frames: Int, threshold: Float) {
+            self.frames = frames
+            self.threshold = threshold
+        }
     }
 
     public struct Configuration: Sendable {
@@ -39,10 +57,12 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         public var gate: Bool
         public var windowLength: Int
         public var threads: Int
+        /// The verifier's settings; nil (or no ``Files/verifier``) means one stage.
+        public var secondStage: SecondStage?
 
         public init(
             files: Files, sensitivity: Float = 0.5, tuning: NeuralWakeWordTuning = .default, patience: Int = 1,
-            personal: PersonalVerifier? = nil, gate: Bool = true, windowLength: Int = 16, threads: Int = 1
+            personal: PersonalVerifier? = nil, gate: Bool = true, windowLength: Int = 16, threads: Int = 1, secondStage: SecondStage? = nil
         ) {
             self.files = files
             self.sensitivity = sensitivity
@@ -52,7 +72,10 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
             self.gate = gate
             self.windowLength = windowLength
             self.threads = threads
+            self.secondStage = secondStage
         }
+
+        var usesSecondStage: Bool { files.verifier != nil && secondStage != nil }
     }
 
     public static let engineID = "neural-jarvis"
@@ -66,6 +89,16 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         public var personal: Float?
         public var threshold: Float
         public var gateOpen: Bool
+        /// The verifier's score, on the steps where it ran (the classifier had accepted the moment).
+        public var verifier: Float? = nil
+    }
+
+    /// How often the second stage ran and how often it vetoed the first (diagnostics; since the engine was built).
+    public struct SecondStageCounts: Sendable, Equatable {
+        public var verified = 0
+        public var vetoed = 0
+        /// Detections accepted without the verifier because they matched the person's own recorded "Jarvis".
+        public var personalBypass = 0
     }
 
     private enum Lifecycle { case created, ready, shutDown }
@@ -83,6 +116,10 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         var stepsSkipped = 0
         var classifierInput: [Float] = []
         var classifierOutput: [Float] = [0, 0, 0, 0]
+        var verifier: OnnxSession?
+        var verifierInput: [Float] = []
+        var verifierOutput: [Float] = [0, 0, 0, 0]
+        var secondStage = SecondStageCounts()
     }
 
     let configuration: Configuration
@@ -102,12 +139,14 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         case .created: break
         }
         let files = configuration.files
-        for url in [files.runtime, files.melspectrogram, files.embedding] + files.classifiers where !FileManager.default.fileExists(atPath: url.path) {
+        let verifierURL = configuration.usesSecondStage ? files.verifier : nil
+        for url in [files.runtime, files.melspectrogram, files.embedding] + files.classifiers + (verifierURL.map { [$0] } ?? [])
+        where !FileManager.default.fileExists(atPath: url.path) {
             throw .engineUnavailable("missing \(url.lastPathComponent)")
         }
         let configuration = self.configuration
         // Loading three networks: off the cooperative pool.
-        let outcome: Result<(StreamingFeatures, [OnnxSession]), WakeWordError> = await withCheckedContinuation { continuation in
+        let outcome: Result<(StreamingFeatures, [OnnxSession], OnnxSession?), WakeWordError> = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do throws(WakeWordError) {
                     _ = try OnnxRuntime.load(from: files.runtime)
@@ -122,17 +161,30 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
                         }
                         classifiers.append(classifier)
                     }
-                    continuation.resume(returning: .success((StreamingFeatures(mel: mel, embedding: embedding, windowLength: configuration.windowLength), classifiers)))
+                    var verifier: OnnxSession?
+                    if let verifierURL, let stage = configuration.secondStage {
+                        let session = try OnnxSession(model: verifierURL, threads: configuration.threads)
+                        let shape = session.inputShape
+                        guard shape.count == 3, shape[1] == Int64(stage.frames), shape[2] == Int64(StreamingFeatures.melBands) else {
+                            throw WakeWordError.invalidConfiguration("\(verifierURL.lastPathComponent) expects \(shape), not [batch, \(stage.frames), 32]")
+                        }
+                        verifier = session
+                    }
+                    let features = StreamingFeatures(mel: mel, embedding: embedding, windowLength: configuration.windowLength,
+                                                     melFramesKept: verifier == nil ? 0 : configuration.secondStage?.frames ?? 0)
+                    continuation.resume(returning: .success((features, classifiers, verifier)))
                 } catch {
                     continuation.resume(returning: .failure(error))
                 }
             }
         }
-        let (features, classifiers) = try outcome.get()
+        let (features, classifiers, verifier) = try outcome.get()
         let installed = state.withLock { state -> Bool in
             guard state.lifecycle == .created else { return false }
             state.features = features
             state.classifiers = classifiers
+            state.verifier = verifier
+            state.verifierInput = [Float](repeating: 0, count: (configuration.secondStage?.frames ?? 0) * StreamingFeatures.melBands)
             state.classifierInput = [Float](repeating: 0, count: configuration.windowLength * StreamingFeatures.embeddingSize)
             state.lifecycle = .ready
             return true
@@ -186,14 +238,32 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
             score /= Float(state.classifiers.count)
             var personal: Float?
             var effective = score
+            var ownWord = false
             if let verifier = configuration.personal {
                 let similarity = verifier.similarity(window)
                 personal = similarity
                 effective = verifier.combine(score: score, similarity: similarity)
+                ownWord = verifier.weight > 0 && similarity > verifier.similarityThreshold
             }
             state.reading = Reading(score: score, personal: personal, threshold: state.threshold, gateOpen: open)
             if effective >= state.threshold { state.above += 1 } else { state.above = 0 }
             guard state.above >= max(1, configuration.patience), state.refractory == 0 else { return nil }
+            // Second stage. A veto changes nothing else: the next step, if still accepted, is checked again (the word
+            // may sit better in the next window). The person's own recorded word is not second-guessed.
+            if let session = state.verifier, let stage = configuration.secondStage {
+                if ownWord {
+                    state.secondStage.personalBypass += 1
+                } else if let tail = features.melTail(frames: stage.frames) {
+                    for (index, value) in tail.enumerated() { state.verifierInput[index] = value }
+                    let verdict = try Self.verify(state.verifierInput, session: session, frames: stage.frames, output: &state.verifierOutput)
+                    state.reading.verifier = verdict
+                    state.secondStage.verified += 1
+                    if verdict < stage.threshold {
+                        state.secondStage.vetoed += 1
+                        return nil
+                    }
+                }
+            }
             state.above = 0
             state.refractory = 13   // ≈ 1 s: one "Jarvis" is one detection
             return DetectionResult(keyword: .jarvis, confidence: effective)
@@ -206,6 +276,15 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
             try output.withUnsafeMutableBufferPointer { (out) throws(WakeWordError) -> Int in try classifier.run(input, shape: shape, into: out) }
         }
         guard produced >= 1, output[0].isFinite else { throw .internalFailure("the classifier returned no score") }
+        return output[0]
+    }
+
+    private static func verify(_ input: [Float], session: OnnxSession, frames: Int, output: inout [Float]) throws(WakeWordError) -> Float {
+        let shape: [Int64] = [1, Int64(frames), Int64(StreamingFeatures.melBands)]
+        let produced = try input.withUnsafeBufferPointer { (input) throws(WakeWordError) -> Int in
+            try output.withUnsafeMutableBufferPointer { (out) throws(WakeWordError) -> Int in try session.run(input, shape: shape, into: out) }
+        }
+        guard produced >= 1, output[0].isFinite else { throw .internalFailure("the verifier returned no score") }
         return output[0]
     }
 
@@ -228,6 +307,8 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
     }
 
     public var lastReading: Reading { state.withLock { $0.reading } }
+    public var secondStageCounts: SecondStageCounts { state.withLock { $0.secondStage } }
+    public var hasSecondStage: Bool { state.withLock { $0.verifier != nil } }
     var activity: (fed: Int, skipped: Int) { state.withLock { ($0.stepsFed, $0.stepsSkipped) } }
 
     public func shutdown() { release() }
@@ -236,6 +317,7 @@ public final class NeuralWakeWordEngine: WakeWordEngine, @unchecked Sendable {
         state.withLock { state in
             state.features = nil
             state.classifiers = []
+            state.verifier = nil
             state.lifecycle = .shutDown
         }
     }
@@ -259,7 +341,9 @@ public struct NeuralWakeWordTuning: Sendable, Equatable {
 
     public func threshold(forSensitivity sensitivity: Float) -> Float {
         let s = min(1, max(0, sensitivity.isFinite ? sensitivity : 0.5))
-        func geometric(_ a: Float, _ b: Float, _ t: Float) -> Float { a * powf(b / a, t) }
+        // Geometric between positive thresholds (they span decades); equal or non-positive ends are taken linearly, so a
+        // threshold of 0 is 0 and not 0 · (0/0)^t = NaN (which no score would ever reach).
+        func geometric(_ a: Float, _ b: Float, _ t: Float) -> Float { a == b ? a : (a > 0 && b > 0 ? a * powf(b / a, t) : a + (b - a) * t) }
         return s <= 0.5 ? geometric(thresholdAtZero, thresholdAtMiddle, s * 2) : geometric(thresholdAtMiddle, thresholdAtOne, (s - 0.5) * 2)
     }
 }

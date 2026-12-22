@@ -319,6 +319,12 @@ final class AppComposition {
         EngineEnvironment(sensitivity: sensitivity, credentials: credentials, resources: resources)
     }
 
+    /// The neural detector's second check (a verifier over the last 1.5 s of sound), when this build has it.
+    func wakeSecondStageThreshold(engineID: String, sensitivity: Float) -> Float? {
+        guard engineID == NeuralWakeWordBackend.engineID else { return nil }
+        return NeuralWakeWordBackend.locate(in: wakeEnvironment(sensitivity: sensitivity))?.secondStage?.threshold
+    }
+
     /// `--probe-engines`: one line per wake-word engine saying whether it can run here and why not.
     func engineProbeReport() -> String {
         let environment = EngineEnvironment(sensitivity: initialWakeSettings.sensitivity, credentials: credentials, resources: resources)

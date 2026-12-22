@@ -30,6 +30,7 @@ struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var recording = false
+    @State private var testingWakeWord = false
     /// What the control channel is doing right now, so the toggle never looks on while nothing is listening.
     private var ipcStatusText: String {
         let ipc = model.composition.ipc
@@ -60,15 +61,26 @@ struct GeneralSettings: View {
                 }
             }
             Section(model.t("Wake-word detection", "Detección de la palabra")) {
+                Picker(model.t("Detector", "Detector"), selection: Binding(get: { model.wakeSettings.engineID }, set: { id in model.updateWake { $0.engineID = id } })) {
+                    ForEach(model.wakeEngines, id: \.id) { engine in Text(engine.name).tag(engine.id) }
+                }
+                if let threshold = model.wakeSecondStageThreshold {
+                    Text(model.t("Second check: on. Each detection is looked at again by a second network over the last 1.5 s of sound, which vetoes look-alikes such as “ya ves” or “llevarlos” (threshold \(String(format: "%.2f", threshold))).",
+                                 "Segunda comprobación: activada. Cada detección la revisa otra red sobre el último segundo y medio de sonido, que descarta parecidas como «ya ves» o «llevarlos» (umbral \(String(format: "%.2f", threshold)))."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack {
                     Text(model.t("Sensitivity", "Sensibilidad"))
                     Slider(value: Binding(get: { Double(model.wakeSettings.sensitivity) }, set: { value in model.updateWake { s in s.sensitivity = Float(value) } }), in: 0...1)
                 }
-                Text(model.t("Raise it for accents or distance; lower it if TV or conversation triggers Friday. Spanish speech can trigger the free detector (“ya había”); mid sensitivity is the measured sweet spot.", "Súbela para acentos o distancia; bájala si la tele o una conversación activan a Friday. El habla en español puede activar el detector gratuito («ya había»); el punto medio es el óptimo medido."))
+                Text(model.t("Raise it for accents or distance; lower it if TV or conversation triggers Friday. The middle is the measured sweet spot (docs/WAKE_WORD_BENCHMARK.md).", "Súbela para acentos o distancia; bájala si la tele o una conversación activan a Friday. El punto medio es el óptimo medido (docs/WAKE_WORD_BENCHMARK.md)."))
                     .font(.caption).foregroundStyle(.secondary)
                 Text(model.wakeStatusText).font(.caption)
                 if case .error = model.wake.state { Button(model.t("Retry", "Reintentar")) { model.retryWakeWord() } }
+                Button(model.t("Test the wake word…", "Probar la palabra de activación…")) { testingWakeWord = true }
+                    .disabled(!model.voice.wakeWordEnabled)
             }
+            .sheet(isPresented: $testingWakeWord) { WakeWordTestView() }
             Section(model.t("Teach it how you call it", "Enséñale cómo lo llamas")) {
                 TextField(model.t("Other ways you call it (comma-separated): Jarbis, Yarvis, hey Jarvis…", "Otras formas de llamarlo (separadas por comas): Jarbis, Yarvis, hey Jarvis…"),
                           text: Binding(get: { model.voice.wakeWordVariants.joined(separator: ", ") },
@@ -85,6 +97,16 @@ struct GeneralSettings: View {
                     if model.voiceProfile != nil {
                         Text(model.t("Your voice profile is in use", "Tu perfil de voz está en uso")).font(.caption).foregroundStyle(.secondary)
                         Button(model.t("Remove", "Quitar")) { model.removeVoiceProfile() }
+                    }
+                }
+                if let profile = model.voiceProfile {
+                    Text(profile.summary + ".").font(.caption).foregroundStyle(.secondary)
+                    if let check = profile.speakerCheck {
+                        Toggle(model.t("Only my voice wakes Friday (speaker check)", "Solo mi voz activa a Friday (verificación del hablante)"),
+                               isOn: Binding(get: { check }, set: { model.setSpeakerCheck($0) }))
+                        Text(model.t("Other people saying “Jarvis” are ignored. Your voice changes (a cold, whispering, distance), so check the figure above “with the speaker check on” before relying on it; turn it off if Friday stops hearing you.",
+                                     "Se ignora a otras personas que digan «Jarvis». Tu voz cambia (un resfriado, susurrar, la distancia): comprueba arriba cuántas de tus grabaciones se oyen con la verificación activada («with the speaker check on») antes de confiar en ella, y desactívala si Friday deja de oírte."))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 Text(model.t("About four minutes: the name plainly, with different intonations, your variants and a short reading. Friday then also tests every recording over people talking, music and fan noise, so it keeps working with the TV or music on.",
@@ -131,6 +153,28 @@ struct VoiceSettingsView: View {
     @Environment(AppModel.self) private var model
     var body: some View {
         Form {
+            Section(model.t("Conversation", "Conversación")) {
+                Toggle(model.t("Full duplex: keep listening while Friday speaks and works", "Full duplex: seguir escuchando mientras Friday habla y trabaja"), isOn: model.voiceBinding(\.fullDuplex))
+                Text(model.t("Talk over Friday at any moment: “wait” pauses it, “go on” resumes, “forget it” cancels what you mean, and a correction (“no, from Heathrow”) changes the task that is running.",
+                             "Háblale encima cuando quieras: «espera» lo pausa, «continúa» sigue, «olvídalo» cancela aquello a lo que te refieres y una corrección («no, desde Heathrow») cambia la tarea en marcha."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Toggle(model.t("Echo cancellation (remove Friday's own voice from the microphone)", "Cancelación de eco (quitar la voz de Friday del micrófono)"), isOn: model.voiceBinding(\.echoCancellation))
+                    .disabled(!model.voice.fullDuplex)
+                Text(model.t("macOS voice processing, with its noise suppression and level control, during conversations on the Mac's speakers. With headphones there is no echo, so it is not used.",
+                             "El procesado de voz de macOS, con su supresión de ruido y control de nivel, durante las conversaciones por los altavoces del Mac. Con auriculares no hay eco y no se usa."))
+                    .font(.caption).foregroundStyle(.secondary)
+                Picker(model.t("Interruption sensitivity", "Sensibilidad a interrupciones"), selection: model.voiceBinding(\.interruptionSensitivity)) {
+                    Text(model.t("Low (only clear interruptions)", "Baja (solo interrupciones claras)")).tag(VoiceSettings.InterruptionSensitivity.low)
+                    Text(model.t("Normal", "Normal")).tag(VoiceSettings.InterruptionSensitivity.normal)
+                    Text(model.t("High (short words stop it)", "Alta (basta una palabra corta)")).tag(VoiceSettings.InterruptionSensitivity.high)
+                }
+                Picker(model.t("Conversation engine", "Motor de conversación"), selection: model.voiceBinding(\.conversationProvider)) {
+                    ForEach(model.conversationProviders, id: \.id) { provider in Text(provider.name).tag(provider.id) }
+                }
+                Text(model.t("Friday's own pipeline: local wake word, end-of-turn model and echo cancellation, with the planner for every action. Speech-to-speech models (Moshi, PersonaPlex) were measured on this Mac and are not offered: too slow for real time, English only, and without tools (docs/PERSONAPLEX_EVALUATION.md).",
+                             "La cadena propia de Friday: palabra de activación local, modelo de fin de turno y cancelación de eco, con el planificador para cada acción. Los modelos voz a voz (Moshi, PersonaPlex) se midieron en este Mac y no se ofrecen: más lentos que el tiempo real, solo en inglés y sin herramientas (docs/PERSONAPLEX_EVALUATION.md)."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section(model.t("Listening", "Escucha")) {
                 Picker(model.t("Speech recognition", "Reconocimiento de voz"), selection: model.voiceBinding(\.recognizerID)) {
                     ForEach(model.recognizers, id: \.id) { engine in Text(engine.name + (engine.availability.isAvailable ? "" : " (unavailable)")).tag(engine.id) }
@@ -187,16 +231,16 @@ struct VoiceSettingsView: View {
             }
             Section(model.t("Learning from use", "Aprender del uso")) {
                 Toggle(model.t("Keep my activations to improve recognition", "Guardar mis activaciones para mejorar el reconocimiento"), isOn: model.voiceBinding(\.keepActivationSamples))
-                Text(model.t("Keeps about two seconds around each “Jarvis”, on this Mac only (never continuous audio), up to 200 clips. Say “that wasn't for you” after a mistaken activation to mark it.", "Guarda unos dos segundos alrededor de cada «Jarvis», solo en este Mac (nunca audio continuo), hasta 200 clips. Di «no era para ti» tras una activación equivocada para marcarla."))
+                Text(model.t("Keeps about two seconds around each “Jarvis”, on this Mac only (never continuous audio), up to 200 clips. Say “that wasn't for you” after a mistaken activation to mark it; when it misses you, menu bar ▸ “It didn't hear me” keeps the last 4 seconds.", "Guarda unos dos segundos alrededor de cada «Jarvis», solo en este Mac (nunca audio continuo), hasta 200 clips. Di «no era para ti» tras una activación equivocada para marcarla; si no te oye, menú ▸ «No me ha oído» guarda los últimos 4 segundos."))
                     .font(.caption).foregroundStyle(.secondary)
                 let counts = model.activationSampleCounts
-                Text(model.t("Kept: \(counts.confirmed) confirmed, \(counts.falseActivations) mistaken, \(counts.other) unlabelled", "Guardadas: \(counts.confirmed) confirmadas, \(counts.falseActivations) equivocadas, \(counts.other) sin etiquetar"))
+                Text(model.t("Kept: \(counts.confirmed) confirmed, \(counts.missed) missed, \(counts.falseActivations) mistaken, \(counts.other) unlabelled", "Guardadas: \(counts.confirmed) confirmadas, \(counts.missed) no oídas, \(counts.falseActivations) equivocadas, \(counts.other) sin etiquetar"))
                     .font(.callout)
                 HStack {
                     Button(model.t("Learn from them", "Aprender de ellas")) { model.learnFromActivationSamples() }
-                        .disabled(counts.confirmed < 6)
+                        .disabled(counts.confirmed + counts.missed < 6)
                     Button(model.t("Delete all", "Borrar todas"), role: .destructive) { model.deleteActivationSamples() }
-                        .disabled(counts.confirmed + counts.falseActivations + counts.other == 0)
+                        .disabled(counts.confirmed + counts.falseActivations + counts.missed + counts.other == 0)
                 }
                 if let message = model.activationLearning { Text(message).font(.caption) }
             }
@@ -559,6 +603,29 @@ struct PrivacySettings: View {
                 Toggle(model.t("Save full conversations in history", "Guardar conversaciones completas"), isOn: model.engineBinding(\.saveConversations))
                 Button(model.t("Clear conversation history", "Borrar el historial de conversaciones")) { Task { _ = try? await model.composition.memoryStore?.clearAllConversations(); await model.composition.history.clear() } }
             }
+            Section(model.t("Microphone and recordings", "Micrófono y grabaciones")) {
+                LabeledContent(model.t("Microphone", "Micrófono"), value: microphoneLine)
+                Text(model.t("While Friday waits for “Jarvis”, the last 30 seconds of sound live only in memory and are overwritten continuously; nothing is transcribed or saved until the wake word is heard.",
+                             "Mientras Friday espera «Jarvis», los últimos 30 segundos de sonido solo están en memoria y se sobrescriben sin parar; nada se transcribe ni se guarda hasta oír la palabra."))
+                    .font(.caption).foregroundStyle(.secondary)
+                let counts = model.activationSampleCounts
+                let kept = counts.confirmed + counts.falseActivations + counts.missed + counts.other
+                LabeledContent(model.t("Kept activations (≈2 s each)", "Activaciones guardadas (≈2 s cada una)"),
+                               value: model.voice.keepActivationSamples ? "\(kept)" : model.t("off · \(kept)", "desactivado · \(kept)"))
+                LabeledContent(model.t("Voice profile", "Perfil de voz"),
+                               value: model.voiceProfile == nil ? model.t("none", "ninguno") : model.t("numbers learned from your recordings (no audio)", "números aprendidos de tus grabaciones (sin audio)"))
+                HStack {
+                    Button(model.t("Delete kept activations", "Borrar activaciones guardadas"), role: .destructive) { model.deleteActivationSamples() }
+                        .disabled(kept == 0)
+                    Button(model.t("Remove voice profile", "Quitar perfil de voz")) { model.removeVoiceProfile() }
+                        .disabled(model.voiceProfile == nil)
+                    Button(model.t("Delete all training data…", "Borrar todos los datos de entrenamiento…"), role: .destructive) { model.deleteVoiceTrainingData() }
+                }
+                Text(model.t("Calibration recordings are analysed in memory and discarded; only the profile's numbers are kept. A removed profile is set aside in Application Support/Friday, not sent anywhere.",
+                             "Las grabaciones de la calibración se analizan en memoria y se descartan; solo se guardan los números del perfil. Un perfil quitado se aparta en Application Support/Friday, no se envía a ningún sitio."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .onAppear { model.refreshActivationSamples(); model.refreshVoiceProfile() }
             Section(model.t("What leaves this Mac", "Qué sale de este Mac")) {
                 Text(model.t("Wake-word detection, speech recognition (Apple), voice synthesis (Kokoro/Apple), intent routing (Laya) and all Apple-app actions run locally. Only the text of your requests, relevant tool results and page text the browser agent reads go to the language model you connected (ChatGPT, OpenAI, or none when you use a local model).", "La detección de la palabra, el reconocimiento de voz (Apple), la síntesis (Kokoro/Apple), el enrutado (Laya) y todas las acciones en apps de Apple se ejecutan en local. Solo el texto de tus peticiones, los resultados relevantes de herramientas y el texto de páginas que lee el agente de navegación van al modelo que conectes (ChatGPT, OpenAI, o ninguno con un modelo local)."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -574,6 +641,19 @@ struct PrivacySettings: View {
         var counts: [String: Int] = [:]
         for kind in ["preference", "entity", "knowledge", "workflow"] { counts[kind] = (try? await store.count(kind: .init(rawValue: kind)!)) ?? 0 }
         memoryCounts = counts
+    }
+
+    private var microphoneLine: String {
+        let access: String
+        switch model.wake.microphone {
+        case .authorized: access = model.t("allowed", "permitido")
+        case .denied: access = model.t("denied in System Settings", "denegado en Ajustes del Sistema")
+        case .notDetermined: access = model.t("not asked yet", "aún no solicitado")
+        default: access = model.t("restricted", "restringido")
+        }
+        let device = model.wake.capture?.deviceName
+        let listening = model.voice.wakeWordEnabled ? model.t("listening for “Jarvis”", "esperando «Jarvis»") : model.t("wake word off", "palabra desactivada")
+        return [access, device, listening].compactMap { $0 }.joined(separator: " · ")
     }
 
     func exportMemory() {

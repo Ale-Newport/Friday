@@ -115,10 +115,13 @@ public struct VoiceProfile: Sendable, Equatable {
     /// One line for the person ("3 ways of saying it, learned on 17 October").
     public var summary: String
     public var learnedAt: Date?
+    /// Whether only this person's voice may wake Friday (nil: the engine has no speaker check).
+    public var speakerCheck: Bool?
 
-    public init(summary: String, learnedAt: Date? = nil) {
+    public init(summary: String, learnedAt: Date? = nil, speakerCheck: Bool? = nil) {
         self.summary = summary
         self.learnedAt = learnedAt
+        self.speakerCheck = speakerCheck
     }
 }
 
@@ -153,6 +156,12 @@ public struct VoiceTrainer: Sendable {
     public let currentProfile: @Sendable () -> VoiceProfile?
     /// Goes back to the engine's own settings. The profile is kept aside, not deleted. Nil when there was none.
     public let removeProfile: @Sendable () throws -> VoiceProfileChange?
+    /// The optional speaker check: when on, only the voice of the installed profile wakes Friday. Nil when the engine
+    /// cannot do it. Takes effect when the engine is next built.
+    public let setSpeakerCheck: (@Sendable (Bool) throws -> Void)?
+    /// Deletes the profile and every profile set aside before it, for good (the person's "delete my training data").
+    /// Returns how many files were removed. Nil when the engine keeps nothing.
+    public let deleteAllProfiles: (@Sendable () throws -> Int)?
 
     public init(
         learn: @escaping @Sendable (VoiceRecordings, EngineEnvironment, @escaping @Sendable (VoiceTrainingProgress) -> Void) async throws -> VoiceTrainingReport,
@@ -160,9 +169,13 @@ public struct VoiceTrainer: Sendable {
         revert: @escaping @Sendable (VoiceProfileChange) throws -> Void,
         currentProfile: @escaping @Sendable () -> VoiceProfile?,
         removeProfile: @escaping @Sendable () throws -> VoiceProfileChange?,
-        lessonStyle: LessonStyle = .full
+        lessonStyle: LessonStyle = .full,
+        setSpeakerCheck: (@Sendable (Bool) throws -> Void)? = nil,
+        deleteAllProfiles: (@Sendable () throws -> Int)? = nil
     ) {
         self.lessonStyle = lessonStyle
+        self.setSpeakerCheck = setSpeakerCheck
+        self.deleteAllProfiles = deleteAllProfiles
         self.learn = learn
         self.install = install
         self.revert = revert

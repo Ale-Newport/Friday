@@ -150,3 +150,23 @@ import FridayCore
         }
     }
 }
+
+@Suite struct ActivationSampleLabelTests {
+    @Test func missedActivationsAreTrainedAsTheWakeWordAndOldIndexesStillLoad() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("activations-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ActivationSamples(directory: directory)
+        let clip = [Float](repeating: 0.01, count: 16_000)
+        let confirmed = try #require(await store.add(clip, label: .confirmed, date: Date(timeIntervalSince1970: 1)))
+        _ = try #require(await store.add(clip, label: .missed, date: Date(timeIntervalSince1970: 2)))
+        _ = try #require(await store.add(clip, label: .falseActivation, date: Date(timeIntervalSince1970: 3)))
+        _ = try #require(await store.add(clip, label: .unconfirmed, date: Date(timeIntervalSince1970: 4)))
+        let material = await store.trainingMaterial()
+        #expect(material.wakeWords.count == 2 && material.notWakeWords.count == 1)
+
+        // An index written before `missed` existed decodes unchanged.
+        let reopened = ActivationSamples(directory: directory)
+        #expect(await reopened.entries().map(\.label) == [.confirmed, .missed, .falseActivation, .unconfirmed])
+        #expect(await reopened.entries().first?.id == confirmed)
+    }
+}

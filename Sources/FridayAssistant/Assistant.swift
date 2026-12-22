@@ -102,6 +102,17 @@ public actor Assistant {
         }
     }
 
+    /// "It didn't hear me": the person said the wake word and nothing happened, and asks Friday to keep the last
+    /// `seconds` of microphone audio (already in the recorder's ring buffer) as a missed activation for the next
+    /// calibration. Only on that explicit request; never automatically.
+    public func keepMissedActivation(seconds: Double = 4) async -> Bool {
+        guard let store = activationSamples else { return false }
+        let recorder = listener.recorder
+        let end = recorder.position
+        let samples = recorder.samples(from: max(0, end - Int(seconds * Double(MicrophoneRecorder.sampleRate))), to: end)
+        return await store.add(samples, label: .missed) != nil
+    }
+
     private func labelSessionSample(_ label: ActivationSamples.Label) {
         guard let pending = sessionSampleID, let store = activationSamples else { return }
         sessionSampleID = nil
@@ -733,6 +744,8 @@ public actor Assistant {
         // correcting it — or a new request that runs next to a long one.
         var commandText = capture.text
         var alongside = false
+        // A short, natural opening said at once ("De acuerdo, lo cambio"), when the turn calls for one.
+        var opening: String?
         if settings.fullDuplex {
             let active = activeVoiceTasks()
             switch ConversationTasks.relation(of: capture.text, to: active) {
@@ -751,6 +764,7 @@ public actor Assistant {
                     let note = await cancelVoiceTask(id, language: language, quietlyIfNothingDone: true)
                     if !note.isEmpty { append(TranscriptItem(role: .system, text: note, source: "voice")) }
                     alongside = active.contains { $0.id != id && $0.isLong }
+                    opening = language.pick("Okay, changing that.", "De acuerdo, lo cambio.")
                     Self.logger.info("turn corrects the running task")
                 }
             case .independent:
@@ -784,7 +798,8 @@ public actor Assistant {
         let started = clock.now
         let request = CommandRequest(text: commandText, language: capture.language, source: .voice, session: "voice")
         turnFirstAudioAt = nil
-        let outcome = await runSpeakingAndWatching(request, latency: latency, language: language, speak: settings.speakResponses, alongside: alongside)
+        let outcome = await runSpeakingAndWatching(request, latency: latency, language: language, speak: settings.speakResponses, alongside: alongside,
+                                                   opening: opening)
         latency.totalMs = milliseconds(started.duration(to: clock.now))
         let total = latency.totalMs
         let done = Date().timeIntervalSince1970
@@ -843,9 +858,11 @@ public actor Assistant {
     ///  * the reply is spoken while the model is still writing it (phrase by phrase, see `VoiceReplyStream`);
     ///  * a stop command ("para", "cállate", "stop") cancels the command and the speech at any moment;
     ///  * a command still working after a few seconds gets a short "un momento", so silence never feels like a hang.
-    private func runSpeakingAndWatching(_ request: CommandRequest, latency: LatencyReport, language: Language, speak: Bool, alongside: Bool = false) async -> VoiceTurnResult {
+    private func runSpeakingAndWatching(_ request: CommandRequest, latency: LatencyReport, language: Language, speak: Bool, alongside: Bool = false,
+                                        opening: String? = nil) async -> VoiceTurnResult {
         let (segments, continuation) = AsyncStream<String>.makeStream()
         let reply = VoiceReplyStream(continuation: continuation, language: language)
+        if speak, let opening { reply.say(opening) }
         voiceReply = reply
         defer { voiceReply = nil }
         let listener = listener
@@ -1194,12 +1211,18 @@ public actor Assistant {
         return await speakWithBargeIn(segments: stream, language: language)
     }
 
+    /// How many "un momento" were said (the next one is a different phrase).
+    private var acknowledgements = 0
+
     /// "Un momento" when the command is still thinking or acting and nothing has been said yet.
     private func acknowledgeIfStillWorking(language: Language) {
         guard let reply = voiceReply, !reply.hasSpoken, !running.isEmpty, snapshot.pending == nil else { return }
         switch snapshot.phase {
         case .thinking, .acting:
-            reply.say(language.pick("One moment.", "Un momento."))
+            // Varied, so a series of long tasks does not sound like a machine repeating itself.
+            let phrases = language == .es ? ["Un momento.", "Déjame ver.", "Ya lo miro."] : ["One moment.", "Let me check.", "On it."]
+            reply.say(phrases[acknowledgements % phrases.count])
+            acknowledgements += 1
         default:
             break
         }

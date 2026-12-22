@@ -155,6 +155,11 @@ public struct VoiceLessonScript: Equatable, Sendable {
         return VoiceLessonScript(steps: steps)
     }
 
+    /// Ordinary sentences full of the sounds Friday confuses with its name («ya había», «ya ves», Javi, Harvey, Charles,
+    /// *hallarlo*, *llevarlos*): read in the calibration so the person's own way of saying them is checked against.
+    static let lookalikeReadingSpanish = "Ya ves, al final Javi no vino a la reunión. Ya había quedado con Harvey y con Charles para comer, así que tuvimos que hallarlo nosotros. A ver si mañana puedo llevarlos al aeropuerto; ya verás como llegan tarde otra vez. Allí vive Javier desde hace años, y ya los vi el sábado en el mercado."
+    static let lookalikeReadingEnglish = "Charles and Harvey met Travis at the harvest market. Davis said Javier would bring the jars of jam, but Marvin was nervous about the service. Ya había, they laughed, as Javi walked in late again."
+
     /// A short first calibration (about two minutes): the name said a few ways, called with "hey/oye", with a request in
     /// the same breath, and some ordinary talk. The engine reports whether more examples would help; the lesson can then
     /// simply be run again (the new recordings are added to what it learns from).
@@ -162,6 +167,9 @@ public struct VoiceLessonScript: Equatable, Sendable {
         func t(_ en: String, _ es: String) -> String { spanish ? es : en }
         var talk = standard.steps.last!
         talk.kind = .reading(targetSeconds: 35, minimumSeconds: 20)
+        // The words that sound most like the name to a Spanish ear come first: what Friday must learn to leave alone.
+        // (A reading shows its first text only, so the look-alikes open it and the usual text follows.)
+        talk.prompts[0] = (spanish ? Self.lookalikeReadingSpanish : Self.lookalikeReadingEnglish) + " " + talk.prompts[0]
         if spanish {
             talk.title = "Ahora habla normal"
             talk.instruction = "Lee esto en voz alta a tu ritmo: así Friday aprende lo que NO es su nombre."
@@ -181,6 +189,15 @@ public struct VoiceLessonScript: Equatable, Sendable {
                     ? ["Jarvis (bajito)", "¡Jarvis! (fuerte, desde más lejos)", "Jarvis (rápido)", "¿Jarvis? (preguntando)", "Jarvis (a la española)", "Jarvis (en inglés)"]
                     : ["Jarvis (quietly)", "Jarvis! (loud, from further away)", "Jarvis (quick)", "Jarvis? (asking)", "Jarvis (the Spanish way)", "Jarvis (the English way)"],
                 kind: .phrases(count: 6, maximumSeconds: 3.5)
+            ),
+            Step(
+                id: "far", title: t("From further away", "Desde más lejos"),
+                instruction: t("Step back from the Mac (two or three metres, or turn away from it) and call it at your normal volume.",
+                               "Aléjate del Mac (dos o tres metros, o date la vuelta) y llámalo con tu volumen normal."),
+                prompts: spanish
+                    ? ["Jarvis (a dos metros)", "Oye Jarvis (desde el otro lado)", "Jarvis (de espaldas al Mac)"]
+                    : ["Jarvis (two metres away)", "Hey Jarvis (from across the room)", "Jarvis (facing away from the Mac)"],
+                kind: .phrases(count: 3, maximumSeconds: 4)
             ),
             Step(
                 id: "hey-jarvis", title: t("Call it", "Llámalo"),

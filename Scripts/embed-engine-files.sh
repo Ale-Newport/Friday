@@ -51,6 +51,7 @@ if [[ -f "${NEURAL}/melspectrogram.onnx" && -f "${NEURAL}/embedding_model.onnx" 
   cp -f "${CLASSIFIER}/jarvis.onnx" "${ENGINES}/neural-jarvis/jarvis.onnx"
   [[ -f "${CLASSIFIER}/jarvis.json" ]] && cp -f "${CLASSIFIER}/jarvis.json" "${ENGINES}/neural-jarvis/jarvis.json"
   [[ -f "${CLASSIFIER}/hard-negatives.f32" ]] && cp -f "${CLASSIFIER}/hard-negatives.f32" "${ENGINES}/neural-jarvis/hard-negatives.f32"
+  [[ -f "${CLASSIFIER}/verifier.onnx" ]] && cp -f "${CLASSIFIER}/verifier.onnx" "${ENGINES}/neural-jarvis/verifier.onnx"
   echo "Embedded the neural wake-word models"
 else
   echo "note: the neural wake-word models are missing — run Scripts/fetch-neural-wakeword.sh (Friday falls back to sherpa-onnx)."

@@ -8,7 +8,10 @@ Friday is © 2026 Alejandro Newport Diaz, MIT licence (see [LICENSE](LICENSE)). 
   `Scripts/fetch-neural-wakeword.sh`. Friday's own wake-word classifier (`Models/WakeWord/jarvis.onnx`) was trained in
   `Tools/WakeWordLab` on synthetic speech (Microsoft Edge "Read aloud" voices, macOS voices only for testing, Kokoro,
   Piper voices incl. LibriTTS-R and VCTK speakers) and on Multilingual LibriSpeech / LibriSpeech (CC BY 4.0) as negatives.
-  openWakeWord's own pre-trained wake words (CC BY-NC-SA 4.0) were only benchmarked, not shipped.
+  openWakeWord's own pre-trained wake words (CC BY-NC-SA 4.0) were only benchmarked, not shipped. The second-stage
+  verifier (`Models/WakeWord/verifier.onnx`) was trained the same way, with real Spanish speech from the Multilingual
+  LibriSpeech Spanish *train* shards 00, 01, 10 and 19 (CC BY 4.0; Pratap et al., 2020) and English from LibriSpeech
+  dev-clean (CC BY 4.0) as negatives; its evaluation uses other MLS shards and test sets.
 * **ONNX Runtime C API headers** (MIT) — `Sources/COnnxRuntime/vendor/` (from Homebrew's onnxruntime 1.32.0 bottle,
   unmodified), used to call the ONNX Runtime that ships with sherpa-onnx.
 * **sherpa-onnx** (Apache-2.0) and **ONNX Runtime** (MIT) — `Vendor/SherpaOnnx` (library, downloaded and verified by

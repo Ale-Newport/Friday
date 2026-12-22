@@ -67,6 +67,10 @@ struct MenuBarView: View {
                 Spacer()
                 if model.voiceActive {
                     Button { model.interrupt() } label: { Label(model.t("Stop", "Parar"), systemImage: "stop.fill") }
+                } else if model.voice.wakeWordEnabled {
+                    Button { model.reportMissedActivation() } label: { Label(model.t("It didn't hear me", "No me ha oído"), systemImage: "ear.trianglebadge.exclamationmark") }
+                        .help(model.t("You said “Jarvis” and nothing happened: keep the last 4 seconds (on this Mac) so the next calibration learns from it.",
+                                      "Dijiste «Jarvis» y no pasó nada: guarda los últimos 4 segundos (en este Mac) para que la próxima calibración aprenda de ello."))
                 }
             }
             Divider()
